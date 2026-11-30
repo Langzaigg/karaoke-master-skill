@@ -1,4 +1,4 @@
-"""Subtitle rendering through ``krok_helper.subtitle_render`` (CPU QPainter path).
+"""Subtitle rendering through the pinned Qt and Skia backends.
 
 * stage 1 previews: template / effect / singer galleries rendered by the real
   engine on a frame of the user's own material, using the song's first lines;
@@ -16,7 +16,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import media, styles
+from . import media, styles, studio
 from .jobstore import JobStore, read_json, write_json
 from .paths import ensure_repo_on_path, ffmpeg_exe, hidden_subprocess_kwargs
 
@@ -60,6 +60,9 @@ def build_style(st: dict, height: int, *, include_title: bool = True, first_line
     tpl = styles.template(opts.get("template"))
     eff = styles.effect(opts.get("effect"))
     style = styles.apply_template(Style(), tpl)
+    advanced = opts.get("studio") or {}
+    if advanced:
+        style = studio.apply_layout_font(style, advanced)
     style = styles.apply_effect(style, eff)
     style = styles.apply_overrides(style, opts.get("overrides"))
     singers = st.get("song", {}).get("singers") or []
@@ -85,12 +88,15 @@ def build_style(st: dict, height: int, *, include_title: bool = True, first_line
         style = replace(style, title_overlays=[title])
     else:
         style = replace(style, title_overlays=[replace(t, enabled=False) for t in style.title_overlays])
+    if advanced:
+        style = studio.decorate(style, advanced)
+        style = styles.apply_overrides(style, opts.get("overrides"))
     style = rescale_layout_sizes(style, height)
     style = rescale_font_sizes(style, height)
     return style
 
 
-def load_track(sug_path: Path, style, *, ruby: bool = True):
+def load_track(sug_path: Path, style, *, ruby: bool = True, advanced: dict | None = None):
     qt_app()
     from krok_helper.subtitle_render.domain.timing import SubtitleLoadingSettings
     from krok_helper.subtitle_render.engine.layout.page.plan import (
@@ -99,8 +105,13 @@ def load_track(sug_path: Path, style, *, ruby: bool = True):
     )
     from krok_helper.subtitle_render.sources.sug import load_sug_axis_tracks
 
-    axes = load_sug_axis_tracks(str(sug_path))
-    tracks = [a.track for a in axes]
+    advanced = advanced or {}
+    tracks = []
+    if sug_path.is_file() and not (advanced.get("kra") and advanced.get("kra_mode") == "primary"):
+        tracks = [axis.track for axis in load_sug_axis_tracks(str(sug_path))]
+    tracks.extend(studio.kra_tracks(advanced))
+    if not tracks:
+        raise ValueError("工程尚无字幕源")
     for t in tracks:
         if not ruby:
             t.rubies = []
@@ -328,8 +339,15 @@ def paint_background(img, bg: dict, t: float, cache_dir: Path | None = None):
     painter.end()
 
 
+def backend_message(store, message):
+    message = str(message)
+    store.log(message)
+    if "Skia 字幕后端" in message or "回退到 Python" in message or "回退到 Painter" in message or "回退到 CPU Painter" in message or "回退到 Qt Painter" in message:
+        store.update(lambda job: job.setdefault("render", {}).update(backend_status=message))
+
+
 def render_frame(track, extras, style, t: float, w: int, h: int, bg: dict, *, duration: float | None = None,
-                 cache_dir: Path | None = None, dim: float = 0.0, bg_t: float | None = None):
+                 cache_dir: Path | None = None, dim: float = 0.0, bg_t: float | None = None, skia: bool = False, backend_log=None):
     qt_app()
     from PyQt6.QtGui import QColor, QImage, QPainter
 
@@ -341,10 +359,29 @@ def render_frame(track, extras, style, t: float, w: int, h: int, bg: dict, *, du
         p = QPainter(frame)
         p.fillRect(0, 0, w, h, QColor(0, 0, 0, int(255 * dim)))
         p.end()
-    layer = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
-    layer.fill(0)
-    paint_frame(layer, track, int(round(t * 1000)), style, extras or None,
-                duration_ms=int(duration * 1000) if duration else None)
+    if skia:
+        from functools import partial
+        from krok_helper.subtitle_render.engine.export.native_export import iter_native_rgba_frames_at_times
+        from krok_helper.subtitle_render.native.skia_backend import SkiaRendererProcess, resolve_skia_renderer_path
+        try:
+            frames = iter_native_rgba_frames_at_times(track, style, [round(t * 1000)], width=w, height=h, fps=60,
+                        duration_ms=round(duration * 1000) if duration else None, extra_tracks=list(extras),
+                        renderer_path=resolve_skia_renderer_path(), threads=1,
+                        process_factory=partial(SkiaRendererProcess, on_backend_info=backend_log))
+            try:
+                _, pixels = next(frames)
+                layer = QImage(pixels, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+            finally:
+                frames.close()
+        except Exception as exc:
+            if backend_log:
+                backend_log(f"Skia 预览回退到 Qt Painter：{exc}")
+            skia = False
+    if not skia:
+        layer = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+        layer.fill(0)
+        paint_frame(layer, track, int(round(t * 1000)), style, extras or None,
+                    duration_ms=int(duration * 1000) if duration else None)
     p = QPainter(frame)
     p.drawImage(0, 0, layer)
     p.end()
@@ -402,6 +439,31 @@ def _preview_background(store: JobStore, st: dict) -> tuple[dict, float]:
     return bg, t_bg
 
 
+def studio_sample(store):
+    """Render the selected combination once, including the job's real background."""
+    st = store.load()
+    advanced = st["options"].get("studio") or {}
+    path = store.path("previews", "studio_sample.jpg")
+    first = _first_line_start(store)
+    if first is not None or advanced.get("kra"):
+        t = first + 0.6 if first is not None else 2.0
+        render_job_frame(store, t, path)
+    else:
+        sug, spans = _sample_project(store, st)
+        try:
+            style = build_style(st, 720, include_title=False)
+            track, extras = load_track(sug, style, ruby=st["options"].get("ruby", True))
+            bg, bg_t = _preview_background(store, st)
+            t = sum(spans[0]) / 2
+            frame = render_frame(track, extras, style, t, 1280, 720, bg, bg_t=bg_t,
+                                 skia=advanced.get("backend") == "skia",
+                                 backend_log=lambda m: backend_message(store, m))
+            _save_scaled(frame, path, 960)
+        finally:
+            sug.unlink(missing_ok=True)
+    store.update(lambda j: j.setdefault("previews", {}).update(studio_sample={"path":store.rel(path),"t":t,"rev":time.time_ns()}))
+
+
 def _save_scaled(img, path: Path, w: int) -> None:
     from PyQt6.QtCore import Qt
 
@@ -427,7 +489,8 @@ def cmd_previews(store: JobStore, only: list[str] | None = None) -> int:
     def frame_for(st_variant: dict, t: float, bg_t: float):
         style = build_style(st_variant, H, include_title=False)
         track, extras = load_track(sample, style, ruby=st_variant.get("options", {}).get("ruby", True))
-        return render_frame(track, extras, style, t, W, H, {**bg}, cache_dir=cache, duration=l2e + 2, bg_t=bg_t)
+        return render_frame(track, extras, style, t, W, H, {**bg}, cache_dir=cache, duration=l2e + 2, bg_t=bg_t,
+                            skia=(st_variant["options"].get("studio") or {}).get("backend") == "skia")
 
     if "templates" in only:
         out = {}
@@ -473,7 +536,7 @@ def cmd_previews(store: JobStore, only: list[str] | None = None) -> int:
             track, extras = load_track(sample_k, style, ruby=opts.get("ruby", True))
             a, b = spans_k[0]
             img = render_frame(track, extras, style, a + (b - a) * 0.6, W, H, bg, cache_dir=cache, duration=b + 6,
-                               bg_t=t_bg)
+                               bg_t=t_bg, skia=(opts.get("studio") or {}).get("backend") == "skia")
             crop = img.copy(0, int(H * 0.52), W, int(H * 0.48))
             path = store.path("previews", f"singer_{s['id']}.jpg")
             _save_scaled(crop, path, 640)
@@ -528,10 +591,15 @@ def render_job_frame(store: JobStore, t: float, out: Path) -> Path:
     st = store.load()
     w, h, _ = _output_size(st)
     style = build_style(st, h, first_line_start=_first_line_start(store))
-    track, extras = load_track(store.dir / "timing" / "project.sug", style, ruby=st.get("options", {}).get("ruby", True))
+    track, extras = load_track(store.dir / "timing" / "project.sug", style, ruby=st.get("options", {}).get("ruby", True), advanced=st.get("options", {}).get("studio"))
     bg = background_spec(store, st)
     duration = st["media"].get("source", {}).get("duration")
-    img = render_frame(track, extras, style, t, w, h, bg, duration=duration, cache_dir=store.path("previews", "cache", "x").parent)
+    img = render_frame(track, extras, style, t, w, h, bg, duration=duration,
+                       cache_dir=store.path("previews", "cache", "x").parent,
+                       skia=(st["options"].get("studio") or {}).get("backend") == "skia",
+                       backend_log=lambda message: backend_message(store, message))
+    if (st["options"].get("studio") or {}).get("backend") != "skia":
+        store.update(lambda job: job.setdefault("render", {}).update(backend_status="Qt Painter"))
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(out))
     return out
@@ -564,32 +632,46 @@ def _record_export(store: JobStore, kind: str, **fields) -> None:
     store.update(apply)
 
 
-def cmd_export(store: JobStore, kinds: list[str], *, clip: float | None = None) -> int:
+def cmd_export(store: JobStore, kinds: list[str], *, clip: float | None = None, start: float = 0.0, end: float | None = None) -> int:
     """Export deliverables. ``clip`` (seconds) renders only the beginning of the
     karaoke video as a quick preview (``<name> (preview).mp4``)."""
     from . import sugbridge
 
     st = store.load()
     sug_src = store.dir / "timing" / "project.sug"
-    if not sug_src.is_file():
+    advanced = st["options"].get("studio") or {}
+    if not sug_src.is_file() and not advanced.get("kra"):
         raise SystemExit("尚未完成打轴")
+    duration = float(st["media"]["source"]["duration"])
+    if clip is not None and (end is not None or start):
+        raise ValueError("--clip 与起止时间不能混用")
+    if end is not None or start or clip is not None:
+        end = min(duration, clip) if clip is not None else duration if end is None else end
+        if not 0 <= start < end <= duration:
+            raise ValueError("时间范围须位于歌曲内，且结束时间晚于开始时间")
+        clip = end - start
     name = _safe_name(st)
     out_dir = output_dir(store, st)
     source = st["media"].get("source", {}).get("path")
-    sug_out = out_dir / f"{name}.sug"
-    project = sugbridge.load_project(sug_src)
-    sugbridge.save_project(project, sug_out, media_path=source)
-    if "sug" in kinds:
-        _record_export(store, "sug", state="done", path=store.rel(sug_out), label="SUG 打轴工程")
-        store.log(f"已导出 SUG 工程：{sug_out.name}")
-    if "lrc" in kinds:
-        lrc = sugbridge.export_lyrics(project, out_dir / f"{name}.lrc", "LRC (逐字)")
-        _record_export(store, "lrc", state="done", path=store.rel(lrc), label="逐字 LRC")
+    sug_out = sug_src
+    if not clip and any(kind in kinds for kind in ("sug", "lrc", "yurika")):
+        sug_out = out_dir / f"{name}.sug"
+        if advanced.get("kra") and (advanced.get("kra_mode") == "primary" or not sug_src.is_file()):
+            project = studio.kra_sug(advanced, sug_out, st.get("song") or {}, source)
+        else:
+            project = sugbridge.load_project(sug_src)
+            sugbridge.save_project(project, sug_out, media_path=source)
+        if "sug" in kinds:
+            _record_export(store, "sug", state="done", path=store.rel(sug_out), label="SUG 打轴工程")
+        if "lrc" in kinds:
+            lrc = sugbridge.export_lyrics(project, out_dir / f"{name}.lrc", "LRC (逐字)")
+            _record_export(store, "lrc", state="done", path=store.rel(lrc), label="逐字 LRC")
+    preview_suffix = f" ({start:.3f}-{end:.3f}s)" if start else " (preview)"
     w, h, fps = _output_size(st)
     style = build_style(st, h, first_line_start=_first_line_start(store))
-    track, extras = load_track(sug_out, style, ruby=st.get("options", {}).get("ruby", True))
+    track, extras = load_track(sug_out, style, ruby=st.get("options", {}).get("ruby", True), advanced=st.get("options", {}).get("studio"))
     bg = background_spec(store, st)
-    if "yurika" in kinds:
+    if "yurika" in kinds and not clip:
         path = _save_yurika(store, st, out_dir / f"{name}.yurika", sug_out, track, extras, style, bg, w, h, fps)
         _record_export(store, "yurika", state="done", path=store.rel(path), label="字幕渲染工程（.yurika）")
         store.log(f"已导出字幕工程：{path.name}")
@@ -602,27 +684,31 @@ def cmd_export(store: JobStore, kinds: list[str], *, clip: float | None = None) 
     if stale_master:
         store.log("时间轴在上次成品导出之后有改动：先重新渲染成品 MP4，再生成依赖它的版本"
                   if _tracks.master_mp4(store, st) else "还没有成品 MP4：先渲染成品，再生成依赖它的版本")
-    if design and ("mv" in kinds or (("mp4" in kinds or stale_master) and bg.get("pending_design"))):
+    if design and ("mv" in kinds or (("mp4" in kinds or "hires" in kinds or stale_master) and bg.get("pending_design"))):
         from . import mv
 
-        if clip:
+        if clip and not start:
             clip_bg = mv.render_video(store, kind=design, seconds=clip + 1)
             bg = {"kind": "video", "path": str(clip_bg), "design": design}
         elif bg.get("pending_design"):
             mv.render_video(store, kind=design)
             st = store.load()
             bg = background_spec(store, st)
-    if "mp4" in kinds:
-        out = out_dir / (f"{name} (preview).mp4" if clip else f"{name}.mp4")
-        _export_mp4(store, st, out, track, extras, style, bg, w, h, fps, clip=clip)
+    if "mp4" in kinds or (clip and "hires" in kinds):
+        out = out_dir / (f"{name}{preview_suffix}.mp4" if clip else f"{name}.mp4")
+        _export_mp4(store, st, out, track, extras, style, bg, w, h, fps, clip=clip, start=start)
     elif stale_master:
         store.set_status("时间轴有改动，正在重新渲染成品 MP4", "working")
         _export_mp4(store, st, out_dir / f"{name}.mp4", track, extras, style, bg, w, h, fps)
     if "alpha" in kinds:
-        out = out_dir / (f"{name} (透明字幕 preview).mov" if clip else f"{name} (透明字幕).mov")
+        out = out_dir / (f"{name} (透明字幕){preview_suffix}.mov" if clip else f"{name} (透明字幕).mov")
         _guarded(store, "alpha", "透明字幕层（ProRes 4444 MOV）",
-                 lambda: _export_alpha(store, st, out, track, extras, style, w, h, fps, clip=clip))
+                 lambda: _export_alpha(store, st, out, track, extras, style, w, h, fps, clip=clip, start=start))
     if clip:
+        if "hires" in kinds:
+            from . import hires
+            clip_master = out_dir / f"{name}{preview_suffix}.mp4"
+            hires.cmd_hires(store, video=str(clip_master), clip_start=start, clip_duration=clip)
         return 0
     if "onoff" in kinds:
         from . import versions
@@ -643,6 +729,7 @@ def cmd_export(store: JobStore, kinds: list[str], *, clip: float | None = None) 
         except BaseException as exc:
             _record_export(store, "hires", state="error", label="Hi-Res 混流（MKV）", path="", error=str(exc))
             store.set_status(f"Hi-Res 混流失败：{exc}", "error")
+            raise
             raise
     return 0
 
@@ -674,21 +761,36 @@ def _save_yurika(store, st, path: Path, sug: Path, track, extras, style, bg, w, 
 
     source = _background_source(bg)
     audio = None
-    if bg["kind"] != "video":  # Lin-K Lyrics: a video background only plays its own audio track
+    if bg["kind"] != "video" or bg.get("external") or st["media"].get("hires"):  # Lin-K Lyrics: a video background only plays its own audio track
         from .analysis import timing_audio
 
         audio = timing_audio(store, st) if st["media"].get("audio") else None
     roles = sorted({c.role_label for line in track.lines for c in line.chars if getattr(c, "role_label", None)})
+    from krok_helper.subtitle_render.project.session import ExtraSubtitleSource
+    advanced = st["options"].get("studio") or {}
+    kra = Path(advanced["kra"]) if advanced.get("kra") else None
+    only_kra = kra and (advanced.get("kra_mode") == "primary" or not sug.is_file())
+    axes = []
+    if not only_kra:
+        from krok_helper.subtitle_render.sources.sug import load_sug_axis_tracks
+        axes = load_sug_axis_tracks(str(sug))
+    secondary = []
+    for index, extra in enumerate(extras, 1):
+        axis = axes[index] if index < len(axes) else None
+        path_ref = sug if axis else kra
+        secondary.append(ExtraSubtitleSource(getattr(axis, "name", None) or f"字幕轨 {index+1}",
+                                             path_ref.resolve(), extra, getattr(axis, "singer_ids", None)))
     doc = SubtitleProjectDocument(
-        timing_track=track, subtitle_path=sug.resolve(),
+        timing_track=track, subtitle_path=(kra if only_kra else sug).resolve(), extra_sources=secondary,
+        subtitle_axis_singer_ids=axes[0].singer_ids if axes and axes[0].is_split else None,
         video_path=Path(bg["path"]) if bg["kind"] == "video" else None,
         background_source=source, audio_path=audio, style=style, role_names=roles)
     preset = "hdtv_1080" if (w, h) == (1920, 1080) else "custom"
-    fps = max(int(fps), 1)  # Lin-K Lyrics keeps a custom frame rate as-is (24 / 30 / 60 …)
+    fps = max(fps, 1)
     data = doc.to_project_data(
         screen=screen_settings_to_dict(ScreenSettings(preset_key=preset, width=w, height=h, fps=fps)),
         selected_scheme_key="global",
-        output=project_output_payload(encoder_mode="cpu", crf=18, preset="medium",
+        output=project_output_payload(encoder_mode=_encoder(st), codec=_codec(st), crf=18, preset="medium",
                                       output_path=str(path.with_suffix(".mp4"))),
     )
     save_render_project(path, data)
@@ -722,7 +824,21 @@ def _render_workers() -> int:
     return max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
-def _export_alpha(store, st, out: Path, track, extras, style, w, h, fps, *, clip: float | None = None) -> Path:
+def _export_backend(store, st):
+    requested = (st["options"].get("studio") or {}).get("backend") == "skia"
+    if requested:
+        from krok_helper.subtitle_render.native.skia_process import resolve_skia_renderer_path
+        try:
+            resolve_skia_renderer_path()
+        except Exception as exc:
+            backend_message(store, f"Skia 导出回退到 Qt Painter：{exc}")
+            requested = False
+    else:
+        store.update(lambda job: job.setdefault("render", {}).update(backend_status="Qt Painter"))
+    return {"use_skia_backend":requested,"gpu_export_enabled":requested,"native_export_enabled":False}
+
+
+def _export_alpha(store, st, out: Path, track, extras, style, w, h, fps, *, clip: float | None = None, start: float = 0.0) -> Path:
     """Subtitles alone with an alpha channel (ProRes 4444 MOV + PCM audio) for
     compositing in an editor (PR / AE / DaVinci)."""
     from krok_helper.subtitle_render.engine.export.render_job import OUTPUT_FORMAT_MOV_TRANSPARENT, RenderJob
@@ -731,8 +847,6 @@ def _export_alpha(store, st, out: Path, track, extras, style, w, h, fps, *, clip
     from .analysis import timing_audio
 
     duration = float(st["media"].get("source", {}).get("duration") or 0)
-    if clip:
-        duration = min(duration, float(clip))
     audio = timing_audio(store, st) if st["media"].get("audio") else None
     from . import tracks
 
@@ -742,7 +856,9 @@ def _export_alpha(store, st, out: Path, track, extras, style, w, h, fps, *, clip
         track=track, style=style, background_video_path=None, background_source=None, audio_path=audio,
         output_path=out, width=w, height=h, fps=fps, duration_ms=int(duration * 1000),
         include_audio=audio is not None, output_format=OUTPUT_FORMAT_MOV_TRANSPARENT,
-        extra_tracks=tuple(extras), gpu_export_enabled=False, render_workers=_render_workers(),
+        extra_tracks=tuple(extras), **_export_backend(store, st),
+        export_start_ms=round(start * 1000), export_end_ms=round((start + clip) * 1000) if clip else None,
+        render_workers=_render_workers(),
     )
     label = "透明字幕层（ProRes 4444 MOV）"
     t0, last = time.time(), [0.0]
@@ -759,7 +875,7 @@ def _export_alpha(store, st, out: Path, track, extras, style, w, h, fps, *, clip
         _record_export(store, "alpha", state="running", progress=round(frac, 4), path=store.rel(out), label=label,
                        eta=None if eta is None else round(eta), frames=f"{done}/{total}")
 
-    render_subtitle_video(job, logger=lambda m: store.log("渲染：" + str(m)), on_progress=on_progress)
+    render_subtitle_video(job, logger=lambda m: backend_message(store, "渲染：" + str(m)), on_progress=on_progress)
     _record_export(store, "alpha", state="done", progress=1.0, path=store.rel(out), label=label,
                    size=out.stat().st_size if out.exists() else 0, seconds=round(time.time() - t0),
                    notes=["带透明通道，导入 PR / AE / 达芬奇等剪辑软件叠加使用；普通播放器可能显示为黑底",
@@ -768,7 +884,7 @@ def _export_alpha(store, st, out: Path, track, extras, style, w, h, fps, *, clip
     return out
 
 
-def _export_mp4(store, st, out: Path, track, extras, style, bg, w, h, fps, *, clip: float | None = None) -> Path:
+def _export_mp4(store, st, out: Path, track, extras, style, bg, w, h, fps, *, clip: float | None = None, start: float = 0.0) -> Path:
     from krok_helper.subtitle_render.engine.export.render_job import RenderJob
     from krok_helper.subtitle_render.engine.renderer import render_subtitle_video
 
@@ -777,8 +893,6 @@ def _export_mp4(store, st, out: Path, track, extras, style, bg, w, h, fps, *, cl
         from . import media
 
         duration = max(duration, media.probe(bg["path"])["duration"])
-    if clip:
-        duration = min(duration, float(clip))
     from . import tracks
     from .analysis import timing_audio
 
@@ -799,15 +913,18 @@ def _export_mp4(store, st, out: Path, track, extras, style, bg, w, h, fps, *, cl
         background_source=_background_source(bg), audio_path=audio,
         output_path=out, width=w, height=h, fps=fps, duration_ms=int(duration * 1000),
         include_audio=True, encoder_mode=_encoder(st), codec=_codec(st), crf=18, preset="medium",
-        extra_tracks=tuple(extras), gpu_export_enabled=False, render_workers=_render_workers(),
+        extra_tracks=tuple(extras), **_export_backend(store, st),
+        export_start_ms=round(start * 1000), export_end_ms=round((start + clip) * 1000) if clip else None,
+        render_workers=_render_workers(),
     )
     kind, label = ("preview", "试看片段") if clip else ("mp4", "成品 MP4")
     preview_jpg = store.path("render", "export_preview.jpg")
+    visual_stamp = tracks.visual_stamp(store, st)
     stamp = tracks.sug_stamp(store)  # 这一版画面是从哪一版时间轴渲出来的
     t0 = time.time()
     last = [0.0]
     _record_export(store, kind, state="running", progress=0.0, path=store.rel(out), label=label,
-                   preview="render/export_preview.jpg", sug_stamp=stamp)
+                   preview="render/export_preview.jpg", sug_stamp=stamp, visual_stamp=visual_stamp)
     store.set_status("正在渲染成品 MP4", "working")
 
     def on_progress(done: int, total: int) -> None:
@@ -819,10 +936,10 @@ def _export_mp4(store, st, out: Path, track, extras, style, bg, w, h, fps, *, cl
         eta = (now - t0) / max(1e-3, frac) - (now - t0) if frac > 0.02 else None
         _record_export(store, kind, state="running", progress=round(frac, 4), path=store.rel(out),
                        label=label, eta=None if eta is None else round(eta), preview="render/export_preview.jpg",
-                       frames=f"{done}/{total}", sug_stamp=stamp)
+                       frames=f"{done}/{total}", sug_stamp=stamp, visual_stamp=visual_stamp)
 
     try:
-        render_subtitle_video(job, logger=lambda m: store.log("渲染：" + str(m)), on_progress=on_progress,
+        render_subtitle_video(job, logger=lambda m: backend_message(store, "渲染：" + str(m)), on_progress=on_progress,
                               preview_image_path=preview_jpg, preview_width=640)
     except Exception as exc:
         _record_export(store, kind, state="error", path=store.rel(out), label=label, error=str(exc))
@@ -833,10 +950,13 @@ def _export_mp4(store, st, out: Path, track, extras, style, bg, w, h, fps, *, cl
 
         store.set_status("正在写入歌曲音轨", "working")
         tmp = out.with_name(out.stem + ".part.mp4")
-        remux_audio(out, Path(post_audio), tmp)
+        from krok_helper.subtitle_render.engine.export.export_range import resolve_export_range
+        span = resolve_export_range(round(duration * 1000), fps, round(start * 1000), round((start + clip) * 1000) if clip else None)
+        remux_audio(out, Path(post_audio), tmp, start=span.start_seconds, duration=span.duration_seconds)
         os.replace(tmp, out)
     size = out.stat().st_size if out.exists() else 0
     _record_export(store, kind, state="done", progress=1.0, path=store.rel(out), label=label,
-                   size=size, seconds=round(time.time() - t0), sug_stamp=stamp)
+                   size=size, seconds=round(time.time() - t0), sug_stamp=stamp, visual_stamp=visual_stamp,
+                   clip_start=start if clip else None, clip_end=start + clip if clip else None, revision=time.time_ns())
     store.set_status(f"成品 MP4 已导出（用时 {time.time() - t0:.0f} 秒）", "done")
     return out

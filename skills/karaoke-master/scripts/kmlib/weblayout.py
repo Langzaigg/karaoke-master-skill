@@ -75,11 +75,11 @@ def build(store: JobStore) -> dict:
 
     st = store.load()
     sug = store.dir / "timing" / "project.sug"
-    if not sug.is_file():
+    if not sug.is_file() and not (st["options"].get("studio") or {}).get("kra"):
         return {}
     W, H, _fps = render._output_size(st)
     style = render.build_style(st, H, first_line_start=render._first_line_start(store))
-    track, extras = render.load_track(sug, style, ruby=(st.get("options") or {}).get("ruby", True))
+    track, extras = render.load_track(sug, style, ruby=(st.get("options") or {}).get("ruby", True), advanced=st["options"].get("studio"))
     duration = float(st["media"]["source"]["duration"])
     schedule = P.display_schedule_for_style(track, style, logical_w=W, logical_h=H)
 

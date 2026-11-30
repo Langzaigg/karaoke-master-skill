@@ -78,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--engine-ref", default=None, help="技能不在 Lin-K Lyrics 仓库内时克隆的引擎版本（tag）")
     p.add_argument("--with-models", action="store_true", help="同时下载对齐模型")
 
+    sub.add_parser("engine-update", help="安装固定版本字幕引擎与 Skia，复用现有 Qt、AI 环境")
+
     p = sub.add_parser("accel", help="硬件加速：探测显卡与 AI 运行环境能力，或写入加速设置")
     p.add_argument("--set", action="append", metavar="KEY=VALUE",
                    help="ai_python / align_device / onnx / dml_device / asr_device / asr_compute / encoder / align_jobs；"
@@ -129,9 +131,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("analyze", help="阶段一：提取音频、分离人声、语音识别")
     p.add_argument("job")
     p.add_argument("--skip-asr", action="store_true")
-    p.add_argument("--asr-model", default="large-v3-turbo")
+    p.add_argument("--asr-model", help="Whisper 模型名、仓库 ID 或本地 CT2 模型目录（记入工程）")
 
     p = sub.add_parser("lyrics-search", help="检索歌词候选")
+    p.add_argument("--utaten-artist", help="UtaTen 独立歌手检索词")
     p.add_argument("job")
     p.add_argument("--query", action="append", help="检索词（可多次）")
     p.add_argument("--utaten-query", action="append")
@@ -277,6 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-align", action="store_true")
 
     p = sub.add_parser("timing", help="阶段二：自动打轴")
+    p.add_argument("--align-model", help="Wav2Vec2 CTC 模型仓库 ID 或本地目录，记入此工程")
     p.add_argument("job")
     p.add_argument("--device", help="cpu / cuda / xpu / xpu:1 …（缺省：安装时选定的加速方案）")
     p.add_argument("--no-chunk", action="store_true", help="整首一次对齐（默认按间奏分段）")
@@ -285,6 +289,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="英文歌也用强制对齐模型（缺省：英文歌按逐字歌词 / 英文识别定时，同 realign --english）")
 
     p = sub.add_parser("realign", help="重新对齐部分行")
+    p.add_argument("--engine", choices=("echora","echora-700m","qwen"), help="英文指定段按所选模型整词重对齐，保留可撤销快照")
+    p.add_argument("--align-model", help="Wav2Vec2 CTC 模型仓库 ID 或本地目录，记入此工程")
     p.add_argument("job")
     p.add_argument("--lines", required=True, help="如 12-15")
     p.add_argument("--window", help="start,end（秒）；缺省按前后行自动推断")
@@ -308,6 +314,30 @@ def main(argv: list[str] | None = None) -> int:
                    help="键=歌手（键：颜色 #rrggbb、ASS 的 Name/Style、LRC 前缀、none=无颜色文字；歌手写 - 表示忽略）")
     p.add_argument("--ignore-unmapped", action="store_true", help="忽略没有 --map 的键")
     p.add_argument("--dry-run", action="store_true", help="只报告覆盖率，不修改")
+
+    p = sub.add_parser("align-check-setup", help="独立安装一种日英抽查模型")
+    p.add_argument("engine", choices=("echora", "echora-700m", "qwen"))
+
+    p = sub.add_parser("align-check", help="用 Echora Kara 对现有工程做日英片段对照")
+    p.add_argument("job")
+    p.add_argument("--lines", required=True, help="起止行号，例如 11-12")
+    p.add_argument("--window", help="音频窗起止秒，逗号分隔")
+    p.add_argument("--out", help="比较报告 JSON 路径")
+    p.add_argument("--engine", choices=("echora", "echora-700m", "qwen"), default="echora")
+    p.add_argument("--context-lines", type=int, default=0, help="前后各补若干句参与推理，报告与编辑只取目标行")
+    p.add_argument("--sug-ruby", action="store_true", help="Echora 使用日文 SUG 内已经校订的逐字读音")
+    p.add_argument("--write-ops", help="保存可用 edit 审阅应用的英文逐词操作 JSON")
+
+    p = sub.add_parser("studio", help="行背景带、Skia、布局、导唱与 KRA 字幕源")
+    p.add_argument("job")
+    p.add_argument("--catalog", action="store_true")
+    p.add_argument("--patch", help="从 @JSON 文件设置参数")
+    for field in ("band", "material", "filter", "backend", "layout", "save-layout", "tpl", "kra",
+                  "feather","blend","decoration","shadow-blur","material-speed","material-scale",
+                  "kra-mode", "group", "scanline", "scanline-image", "effect", "bpm", "bpm-scale", "lamp-count"):
+        p.add_argument("--" + field)
+    for field in ("romaji", "countdown", "dynamic-notes", "static-notes"):
+        p.add_argument("--" + field, action=argparse.BooleanOptionalAction, default=None)
 
     p = sub.add_parser("style", help="修改渲染样式（JSON 合并）")
     p.add_argument("job")
@@ -338,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("export", help="导出工程 / 成品")
     p.add_argument("job")
     p.add_argument("--kinds", default="sug,yurika,mp4,onoff", help="sug,yurika,lrc,mp4,onoff,mv,hires")
+    p.add_argument("--start", type=float, default=0, help="试片起始秒")
+    p.add_argument("--end", type=float, help="试片截止秒（不含）")
     p.add_argument("--clip", type=float, help="只渲染开头 N 秒的试看版（<名称> (preview).mp4）")
     p.add_argument("--cast-delay", type=int, metavar="MS",
                    help="投屏延迟：画面比声音提前的毫秒数（缺省 +200，保存到工程设置）")
@@ -359,6 +391,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--action-file", required=True)
 
     args = ap.parse_args(argv)
+    if args.cmd == "align-check-setup":
+        from kmlib.check_setup import install
+        _print({"model_path":install(args.engine)})
+        return 0
+    if args.cmd == "align-check":
+        from kmlib.align_check import compare
+        rows = args.lines.split("-")
+        window = tuple(map(float,args.window.split(","))) if args.window else None
+        _print(compare(_store(args.job), int(rows[0]), int(rows[-1]), args.out, window, args.engine, args.write_ops,
+                       context_lines=args.context_lines, sug_ruby=args.sug_ruby))
+        return 0
+    if args.cmd == "engine-update":
+        from kmlib import paths, upstream
+        _print({"engine": str(upstream.install(paths.km_home())), "version": upstream.TAG})
+        return 0
     cmd = args.cmd
 
     if cmd == "setup":

@@ -132,7 +132,9 @@ def ensure_engine(home: Path, ref: str) -> Path:
 def status(home: Path | None = None) -> dict:
     home = home or paths.km_home()
     cfg = accel.load(home)
+    from . import upstream
     repo = paths._find_repo_root()
+    modern = bool(repo and (repo / "krok_helper/subtitle_render/domain/band_presets.py").is_file())
     sug_ok = bool(repo and (repo / "krok_helper" / "lyrics_timing" / "src" / "strange_uta_game").is_dir())
     app_ok, app_msg = _probe(_py(home / "venv"), APP_PROBE)
     ai_py = Path(accel.profile().get("ai_python") or _py(home / "ai_venv"))
@@ -144,7 +146,8 @@ def status(home: Path | None = None) -> dict:
     return {
         "home": str(home),
         "target": cfg.get("target"),
-        "engine": {"path": str(repo) if repo else None, "sug_submodule": sug_ok,
+        "engine": {"path": str(repo) if repo else None, "sug_submodule": sug_ok, "studio_ready": modern,
+                   "skia_path": os.environ.get("KROK_SUBTITLE_SKIA_RENDERER") or (str(home/"tools"/upstream.TAG/upstream.SKIA_EXE) if (home/"tools"/upstream.TAG/upstream.SKIA_EXE).is_file() else None),
                    "mode": None if not repo else ("in-place" if paths.SKILL_DIR.is_relative_to(repo) else "separate")},
         "ffmpeg": shutil.which("ffmpeg") or os.environ.get("KM_FFMPEG_DIR"),
         "python": str(_py(home / "venv")),
@@ -162,7 +165,7 @@ def status(home: Path | None = None) -> dict:
             "note": "缺失的模型在首次使用时自动下载（对齐 ~1.2GB，分离 ~60MB，识别 ~0.8GB）",
         },
         "km": f'"{_py(home / "venv")}" "{paths.SKILL_DIR / "scripts" / "km.py"}"',
-        "ready": bool(app_ok and ai_ok and sug_ok and shutil.which("ffmpeg")),
+        "ready": bool(app_ok and ai_ok and sug_ok and modern and shutil.which("ffmpeg")),
     }
 
 
@@ -182,7 +185,8 @@ def main(check: bool = False, with_models: bool = False, target: str | None = No
     accel.save(home, cfg)
     print(f"[setup] 安装目录：{home}", flush=True)
 
-    repo = ensure_engine(home, engine_ref)
+    from . import upstream
+    repo = ensure_engine(home, engine_ref) if os.environ.get("KM_REPO") or engine_ref != ENGINE_REF else upstream.install(home)
     cfg["engine"] = str(repo)
     accel.save(home, cfg)
 

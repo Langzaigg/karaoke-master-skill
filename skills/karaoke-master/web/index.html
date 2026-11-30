@@ -97,6 +97,8 @@
             <h2>歌词与注音</h2>
             <div class="tabs" id="lyric-cands"></div>
           </header>
+          <div class="row gap"><label>歌名 <input id="lookup-title"></label><label>歌手 <input id="lookup-artist"></label><button class="btn ghost sm" id="lookup-submit">检索歌词</button></div>
+          <small class="muted" id="lookup-errors"></small>
           <div class="lyric-toolbar">
             <label class="toggle"><input type="checkbox" id="show-ruby" checked><span>显示注音</span></label>
             <label class="toggle"><input type="checkbox" id="only-included"><span>只看入选行</span></label>
@@ -123,6 +125,7 @@
           <div class="gallery" id="fx-gallery"></div>
         </article>
 
+        <details class="card"><summary>背景带、材质与字幕源</summary><div id="studio-stage1"></div></details>
         <article class="card" id="card-singers">
           <header><h2>多人合唱样式</h2><span class="muted small" id="singer-hint"></span></header>
           <div class="singer-grid" id="singer-grid"></div>
@@ -297,6 +300,7 @@
                   <button class="abbtn clr" id="ab-clear" hidden>✕</button>
                 </div>
                 <select id="s3-rate"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option></select>
+                <button class="btn ghost sm" id="studio-five">实渲当前 5 秒</button>
                 <button class="btn ghost sm" id="s3-frame">引擎帧预览</button>
               </div>
               <div class="tl-wrap">
@@ -321,6 +325,8 @@
                 </div>
               </div>
             </article>
+            <details class="card" id="exact-clip" hidden><summary id="exact-clip-label">实渲片段</summary><video id="exact-clip-player" controls preload="none" style="width:100%"></video></details>
+            <details class="card"><summary>字幕样式与导唱</summary><div id="studio-stage3"></div></details>
             <article class="card collapse" id="export-card">
               <header id="export-head"><h2 title="点击展开 / 收起"><span class="caret">▸</span>导出</h2><button class="btn ghost sm" id="open-app" title="用 Lin-K Lyrics 打开导出的 .yurika / .sug，继续手工精修">在 Lin-K Lyrics 中打开</button><button class="btn ghost sm" id="open-export">打开导出文件夹</button></header>
               <div class="collapse-body">
@@ -333,12 +339,15 @@
                     <label title="只有字幕、带透明通道的 ProRes 4444 MOV，导入剪辑软件叠加使用"><input type="checkbox" value="alpha"> 透明字幕层</label>
                     <label title="同一画面分别配原唱 / 伴奏两条音轨"><input type="checkbox" value="onoff"> on/off vocal</label>
                     <label id="s3-kind-mv" title="只含背景，没有 KTV 字幕"><input type="checkbox" value="mv"> <span id="s3-kind-mv-label">无字幕版</span></label>
-                    <label title="视频流复制，音轨统一转 FLAC 32bit / ≥48kHz，输出原唱 / 伴奏 MKV"><input type="checkbox" value="hires"> Hi-Res 混流</label>
+                    <label title="视频流复制，原始 FLAC 直通，其他音轨无损编码，输出原唱 / 伴奏 MKV"><input type="checkbox" value="hires"> Hi-Res 混流</label>
                   </div>
                 </div>
                 <div class="export-actions">
                   <button class="btn primary" id="s3-export">⬇ 一键导出</button>
                   <button class="btn ghost" id="s3-preview25" title="只渲染开头 25 秒，快速确认最终画面">试看 25 秒</button>
+                  <label>起点（秒）<input id="clip-start" type="number" min="0" step="0.01" value="0"></label>
+                  <label>终点（秒）<input id="clip-end" type="number" min="0" step="0.01" value="25"></label>
+                  <button class="btn ghost" id="clip-export">导出指定片段</button>
                   <span class="muted small" id="s3-exp-state"></span>
                 </div>
                 <div class="outdir-row">
@@ -406,6 +415,7 @@
   </div>
 
   <div class="toast" id="toast" hidden></div>
+  <script src="/static/studio.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

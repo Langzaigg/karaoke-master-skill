@@ -346,6 +346,7 @@ function memo(key, sig, fn) {
 }
 
 function renderStage1() {
+  showStudio($("#studio-stage1"), S.job);
   const j = S.job; const d = ensureDraft1();
   renderS1Banner();
   renderMedia1();
@@ -498,6 +499,10 @@ function renderSong() {
 function singerById(id) { return (S.d1 ? S.d1.singers : S.job.song.singers || []).find((s) => s.id === id); }
 
 function renderLyrics() {
+  const song = S.job.song || {};
+  $("#lookup-title").placeholder = song.title || "歌名";
+  $("#lookup-artist").placeholder = song.artist || "歌手";
+  $("#lookup-errors").textContent = (S.job.lyrics.search_errors || []).join(" · ");
   const j = S.job; const d = S.d1;
   const tabs = $("#lyric-cands"); tabs.innerHTML = "";
   for (const c of j.lyrics.candidates || []) {
@@ -974,9 +979,15 @@ function bindStage1() {
   $("#s1-hires-off").addEventListener("change", (ev) => { S.d1.options.hires = { ...(S.d1.options.hires || {}), off: splitPaths(ev.target.value) }; touch("options"); regHires(); });
   $("#opt-ruby").addEventListener("change", (ev) => { S.d1.options.ruby = ev.target.checked; touch("options"); });
   $("#opt-title").addEventListener("change", (ev) => { S.d1.options.title = ev.target.checked; touch("options"); });
+  $("#lookup-submit").addEventListener("click", () => {
+    const title = $("#lookup-title").value.trim() || S.job.song.title || "";
+    const artist = $("#lookup-artist").value.trim() || S.job.song.artist || "";
+    if (title || artist) act("lookup_lyrics", {title,artist});
+  });
   $("#confirm-1").addEventListener("click", async () => {
     const d = S.d1;
     const payload = { song: { ...d.song, singers: d.singers }, segment: d.segment || S.job.segment, lines: d.lines, options: d.options };
+    for (const key of ["studio","asr_model","align_model"]) delete payload.options[key]; // advanced controls persist independently
     $("#confirm-1").disabled = true;
     await act("confirm_stage1", payload);
     toast("已确认，Agent 将开始自动打轴");
@@ -1714,6 +1725,18 @@ function syncFineBar() {
 }
 
 function renderStage3() {
+  showStudio($("#studio-stage3"), S.job);
+  const clip = (S.job.exports || []).find(e => e.kind === "preview" && e.state === "done");
+  $("#exact-clip").hidden = !clip;
+  if (clip) {
+    const key = String(clip.revision || clip.path);
+    const player = $("#exact-clip-player");
+    if (player.dataset.key !== key) {
+      player.dataset.key = key;
+      player.src = "/api/export-preview.mp4?v=" + encodeURIComponent(key);
+      $("#exact-clip-label").textContent = clip.clip_end == null ? "播放实渲片段" : "播放实渲片段 · " + fmtT(clip.clip_start) + "–" + fmtT(clip.clip_end);
+    }
+  }
   const j = S.job; const m = j.media;
   if (S.edit && (!S.view || !S.view.lines[S.edit.line])) S.edit = null;   // view 换代时兜底
   const vid = $("#s3-video");
@@ -2352,6 +2375,19 @@ function bindStage3() {
     const heavy = deps || kinds.includes("mp4") || kinds.includes("alpha");
     toast("开始导出：" + kinds.map((k) => KIND_LABEL[k] || k).join(" + ")
       + (deps && S.masterStale ? "（会先重新渲染成品 MP4，需要几分钟）" : heavy ? "（需要几分钟）" : ""));
+  });
+  $("#studio-five").addEventListener("click", () => {
+    const start = $("#s3-video").currentTime || 0, end = Math.min(mediaDuration(), start + 5);
+    if (end > start) {
+      act("export", {kinds:["mp4"],start,end});
+      $("#exact-clip").open = true;
+      toast("片段完成后可在「播放实渲片段」中核对动态效果");
+    }
+  });
+  $("#clip-export").addEventListener("click", () => {
+    const start = $("#clip-start").valueAsNumber, end = $("#clip-end").valueAsNumber;
+    if (!(start >= 0 && start < end && end <= S.job.media.source.duration)) return toast("请输入歌曲内有效的起止秒数");
+    act("export", {kinds:["mp4"], start, end}); toast("正在渲染所选片段");
   });
   $("#s3-preview25").addEventListener("click", () => { act("export", { kinds: ["mp4"], clip: 25 }); toast("正在渲染 25 秒试看片段"); });
   $("#s3-cast").addEventListener("change", (ev) => { act("set_option", { cast_delay_ms: Math.round(+ev.target.value || 0) }); toast("投屏延迟已更新，下次导出生效"); });

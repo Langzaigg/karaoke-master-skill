@@ -24,9 +24,9 @@ from .paths import ffmpeg_exe
 from .tracks import master_mp4, resolve_tracks
 
 
-def remux_audio(video: Path, audio: Path, out: Path, *, duration: float | None = None) -> Path:
+def remux_audio(video: Path, audio: Path, out: Path, *, duration: float | None = None, start: float = 0.0) -> Path:
     duration = duration or probe(video)["duration"]
-    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-i", str(video), "-i", str(audio),
+    cmd = [ffmpeg_exe(), "-y", "-v", "error", "-i", str(video), "-ss", f"{start:.6f}", "-i", str(audio),
            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
            "-af", "apad", "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
            "-t", f"{duration:.3f}", "-movflags", "+faststart", str(out)]

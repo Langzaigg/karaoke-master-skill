@@ -33,7 +33,7 @@ def main() -> int:
     print("progress:1:加载语音识别模型", flush=True)
     from faster_whisper import WhisperModel
 
-    threads = max(1, (os.cpu_count() or 4) - 1)
+    threads = max(1, int(os.environ.get("KM_ASR_THREADS") or max(1, (os.cpu_count() or 4) - 1)))
     if args.device == "cuda" and os.name == "nt":
         # pip-installed cuBLAS / cuDNN DLLs (nvidia-*-cu12) are not on PATH by default
         import site

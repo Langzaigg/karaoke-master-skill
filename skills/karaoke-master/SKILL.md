@@ -1,25 +1,13 @@
 ---
 name: karaoke-master
 description: >-
-  Make karaoke (NicoKara-style 卡拉OK / 走字 / 逐字字幕) videos and timing projects from a song
-  title, an audio file or a video (MV / MAD / 切片) through a local three-stage web page:
-  ① gather song info, lyrics + furigana, find which part of the media is sung, and let the user
-  confirm template / effects / multi-singer styles with engine-rendered previews;
-  ② auto-time the lyrics (vocal separation + ASR + forced alignment) with live progress;
-  ③ review in the browser, apply natural-language tweaks, export .sug / .yurika / LRC / MP4,
-  on vocal + off vocal versions, a transparent subtitle MOV and optional Hi-Res (lossless FLAC)
-  MKVs, at 24 / 25 / 30 / 50 / 60 / 120 fps — or the source video's own rate). Backgrounds come in three modes:
-  **视频** (a video plays as-is — the source video, or the song's MV / an OP·ED downloaded from
-  YouTube / Bilibili and aligned to the user's audio), **混剪** (a beat-synced montage of images
-  and / or video clips found online, uploaded by the user, or cut from a game's / anime's own
-  footage, with an optional music visualisation drawn over it), and **OPED 拼接** (long takes —
-  OP/ED sources, official PVs, gameplay chunks — aligned onto the song and stitched). Subtitles
-  only, for laying over the user's own edit, is a small extra. Japanese and English songs (word-level
-  NetEase / Kugou lyrics are used for English timing). Use whenever the user wants 卡拉OK字幕、
-  打轴、歌词时间轴、走字视频、伴奏版 / off vocal、歌曲 MV / AMV、游戏 / 动画素材混剪卡点的 KTV,
-  karaoke subtitles, or to turn a
-  song / MV / MAD into a karaoke video. Built on the Lin-K Lyrics repo (krok_helper) and its
-  StrangeUtaGame (SUG) submodule.
+  Make NicoKara-style Japanese and English karaoke videos and timing projects from a song title,
+  audio, or an MV / MAD. Use for 卡拉OK字幕、打轴、逐字走色、歌词时间轴、伴奏版 and game or anime
+  KTV montages. The local three-stage workflow finds lyrics and furigana, assigns singer colors,
+  separates vocals, aligns and cross-checks lyrics, then previews and edits timing in the browser.
+  Use the source video, an aligned MV, a beat-synced montage with optional visualisation, or an
+  OP/ED splice. Export SUG, Yurika, LRC, on/off vocal MP4, transparent subtitle MOV and lossless
+  Hi-Res MKV. Built on Lin-K Lyrics and StrangeUtaGame.
 ---
 
 # Karaoke Master
@@ -78,10 +66,12 @@ python <skill>/scripts/km.py setup [--target user|project|<dir>]
   `project` → `<cwd>/.karaoke-master` (ask the user which they prefer on first install).
   The home holds `venv/` (app runtime), `ai_venv/` (AI runtime), `models/`, `km_config.json`,
   and `engine/` when needed (below); KTV projects live elsewhere (next sections). ~3–5 GB, 5–20 min → run in the background.
-- **Engine** = the Lin-K Lyrics code the skill calls (`krok_helper` + the StrangeUtaGame backend). If
-  the skill sits inside a checkout (the minimal `skill` branch or a full Lin-K Lyrics repo) it is used
-  in place (a missing SUG submodule is initialised); otherwise setup clones the `skill` branch of this
-  fork into `<home>/engine` (falling back to the pinned Lin-K Lyrics release).
+- **Engine.** Setup installs Lin-K Lyrics `v4.5.2.1` and its pinned StrangeUtaGame submodule
+  under `<home>/engine/v4.5.2.1`. To upgrade an existing installation, run `KM engine-update`.
+  Windows setup extracts the matching Skia sidecar from the verified release into the install
+  home. The existing PyQt6 and AI environments are reused. On Linux/macOS set
+  `KROK_SUBTITLE_SKIA_RENDERER` to the matching platform binary for Skia. `KM_REPO` overrides
+  the engine selection. Use the pinned modern engine for the commands below.
 - The AI runtime is a **CPU baseline**; it works everywhere. If `setup --check` lists GPUs, try
   hardware acceleration (next section) once per machine — optional.
 - From now on `KM` means the `km` value it printed: `"<home venv python>" "<skill>/scripts/km.py"`.
@@ -568,6 +558,7 @@ is busy enough) and adapt it to the song.
      with the word-level lyrics filling gaps — the same code as `realign --english`, in seconds.
      Line ends that run < 0.3 s into the next line are trimmed; stale mid-line pauses are dropped.
      `--aligner` forces the aligner anyway. It prints `mode`, `lyrics_offset`, `lyrics_agree`.
+   - **按语言交叉复核**：日文用 NextFire 主轴与 Echora 对照字首；英文用 Qwen3 ForcedAligner 与 Echora 对照词首，手调轴和可靠逐词歌词优先。进入阶段三前，分别试听句首及句中偏差最大的字词，尤其是跨句或长音后的换字。操作与实例见[日英打轴交叉复核](references/alignment-review.md)。
    - **拉丁字母的走字粒度 —— 默认「一个单词一个时间点」**: an English line ends up with one block per
      **letter** — accurate, but unusable in the page's 字块轨 (twenty blocks and dots per line;
      nothing can be grabbed) and the wipe reads as a letter-by-letter stutter. Unless the user asks
@@ -763,7 +754,7 @@ video's audio first). Audio-only jobs with kind `mv` also get the plain MV in bo
 
 **Hi-Res 混流 (optional, off by default)** — when the user ticks it or asks: `KM hires <job>`
 after the MP4 exists (or `export --kinds …,mp4,hires`). Uses the workbench's step-6 pipeline:
-video stream copied, every track → FLAC 32-bit ≥48 kHz, outputs `<name> (Hi-Res on vocal).mkv` /
+video stream copied, original FLAC audio stream-copied with timestamp offsets, other audio losslessly encoded to FLAC, outputs `<name> (Hi-Res on vocal).mkv` /
 `<name> (Hi-Res off vocal).mkv`. It uses the sources registered in stage 1 (`hires-source`) automatically;
 `--on` / `--off` override them (waveform-aligned to the video, shift reported, warning when an
 edited MAD has no single offset). Without an 伴奏 file the instrumental is separated from the
@@ -807,6 +798,25 @@ with the skill venv and loads the exported project.
 | `export JOB [--kinds sug,yurika,lrc,mp4,alpha,onoff,mv,hires] [--clip N] [--cast-delay MS]` | output (default `sug,yurika,mp4,onoff`; 投屏延迟 default +200 ms；成品母版落后于时间轴时 onoff / hires 会先自动重渲) |
 | `versions JOB [--video V] [--on F] [--off F …] [--no-align]` | on / off vocal versions |
 | `hires JOB [--on F] [--off F …] [--video V] [--no-align]` · `open-app JOB [--file yurika\|sug] [--exe EXE]` | optional extras |
+
+## 上游渲染、模板与字幕源
+
+- `KM studio JOB --catalog` 列出预设。阶段一「背景带、材质与字幕源」及阶段三「字幕样式与导唱」共用工程设置。
+- `KM studio JOB --band staff_scroll --no-dynamic-notes --effect feather --romaji`。五线谱的动态和两端静态音符各有开关。其他行背景带为 `plain_round / diagonal / stars / bubbles`。特效还可选 `snow / snow_solid / heart / flame / lightning / ripple / noise`。
+- `KM studio JOB --backend skia --material iridescent --filter chromatic --feather 12 --blend screen`。其他 Skia 材质与滤镜见目录。流速和尺寸用 `--material-speed`、`--material-scale`。阴影发光叠加用 `--decoration both --shadow-blur 4`。多人和声硬分色优先。核对当前时刻的引擎帧或实渲片段，后端、显卡与字体回退见工程日志。Qt 预设用 `--backend qt`，先清除依赖 Skia 的选项。
+- `KM studio JOB --countdown --bpm auto --bpm-scale 1 --lamp-count 4` 从歌曲估算 BPM，也可填数值。半速和倍速为 0.5、2。
+- `KM studio JOB --tpl FILE.tpl --layout builtin-2`。布局按工程保存，可 `--save-layout 名称` 后在另一工程 `--layout 名称`。选过的字体模板保存为样式快照。
+- `KM studio JOB --kra FILE.kra --kra-mode overlay --group split`。按源文件解析相对图片与注音。重叠声部按时间回退分轨，`--group single` 保留单轨。可在已有工程叠加 KRA，或选 `--kra-mode primary` 作为主渲染源。KRA 原文件及其引用资源须随工程保留。
+- `KM export JOB --kinds mp4,hires --start 57 --end 64 --cast-delay 300` 输出指定段的真机试看及原唱、伴奏 MKV。`--clip 25` 仍可试看片头。素材已切换时，母版核对字幕轴、样式、歌手、背景与源文件版本。
+- `KM lyrics-search JOB --query "歌名 歌手" --utaten-query "歌名" --utaten-artist "歌手"`。单一来源失败可在网页与工程日志查看。
+
+## 对齐模型与效果抽查
+
+- `analyze --asr-model` 选 faster-whisper 模型名、CT2 仓库或本地 CT2 目录，默认 `large-v3-turbo`。识别使用人声、词时间戳和关闭 VAD 的唱歌配置。`KM_ASR_THREADS` 可限制单次 CPU 推理线程。
+- `timing / realign --align-model 仓库ID或目录` 接入 SUG 的 Wav2Vec2 CTC 模型。日文默认 `NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn`。项目记录模型来源与文件指纹。英文优先使用可靠 YRC/KRC 的单词锚点。
+- 首次使用候选模型时，按需执行 `KM align-check-setup echora`、`KM align-check-setup qwen` 或 `KM align-check-setup echora-700m`，下载与推理均串行。Echora 采用官方 `v3-sung` 规则；700M 加载 MuQ-large，启用 fusion 和 inline backing。Qwen 使用 AI 环境的 Transformers 处理器。自定义安装可设置 `KM_ECHORA_PYTHON`、`KM_ECHORA_MODEL`、`KM_ECHORA_700M_MODEL`、`KM_MUQ_MODEL` 或 `KM_QWEN_MODEL`。
+- 用 `align-check` 生成只读对照，紧密衔接处用 `--context-lines 1`，日文可用 `--sug-ruby` 带入工程已校订的读音。英文可用 `--write-ops` 导出候选修改，或在选定模型后用 `KM realign JOB --english --lines 1-5 --engine qwen` 直接应用并保留撤销快照。选段、比对口径与听审步骤见[日英打轴交叉复核](references/alignment-review.md)。
+
 
 ## Troubleshooting
 

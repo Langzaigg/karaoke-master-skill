@@ -470,3 +470,8 @@ a.btn { text-decoration: none; }
 .wordpop .wp-r { display: flex; gap: 8px; align-items: center; }
 .wordpop .wp-r input { padding: 4px 8px; }
 .wordpop .wp-b { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.studio-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:.6rem; margin:.7rem 0; }
+.studio-grid label { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; }
+.studio-grid label select,.studio-grid input:not([type=checkbox]) { width:100%; min-width:0; }
+#clip-start,#clip-end { width:5.2rem; }

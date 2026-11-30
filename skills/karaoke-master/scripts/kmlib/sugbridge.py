@@ -349,17 +349,29 @@ def ruby_spans_from_project(project) -> list[list[list]]:
 
 
 # --------------------------------------------------------------------------- align
-def ensure_align_model(progress: Optional[Callable[[int, str], None]] = None) -> Path:
+def ensure_align_model(progress: Optional[Callable[[int, str], None]] = None, *, model_id: str = ALIGN_MODEL_ID) -> Path:
     setup()
     from strange_uta_game.backend.application.ai_timing import HfHubTransport, ModelDownloadService, ModelRegistry
 
-    registry = ModelRegistry(models_dir() / "align")
-    existing = registry.resolve_model_path(ALIGN_MODEL_ID)
+    from strange_uta_game.backend.application.ai_timing.local_models import (
+        has_local_model_intent, resolve_local_model_path, validate_local_model_dir,
+    )
+    root = models_dir() / "align"
+    local = resolve_local_model_path(model_id, root)
+    if local is not None:
+        status = validate_local_model_dir(local)
+        if not status.is_ready:
+            raise ValueError(status.message)
+        return local
+    if has_local_model_intent(model_id, root):
+        raise ValueError(f"找不到本地对齐模型：{model_id}")
+    registry = ModelRegistry(root)
+    existing = registry.resolve_model_path(model_id)
     if existing is not None:
         return Path(existing)
-    endpoint = os.environ.get("HF_ENDPOINT", "")
-    service = ModelDownloadService(registry, HfHubTransport(endpoint=endpoint))
-    return Path(service.download(ALIGN_MODEL_ID, "wav2vec2", license_text=ALIGN_MODEL_LICENSE, progress=progress))
+    service = ModelDownloadService(registry, HfHubTransport(endpoint=os.environ.get("HF_ENDPOINT", "")))
+    return Path(service.download(model_id, "wav2vec2", license_text=ALIGN_MODEL_LICENSE if model_id == ALIGN_MODEL_ID else "",
+                                 progress=progress))
 
 
 def _shift_sentence(sentence, delta_ms: int) -> None:

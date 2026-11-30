@@ -114,6 +114,13 @@ EFFECTS: list[dict[str, Any]] = [
      "fields": {"entry_anim": "wave_in", "exit_anim": "dissolve_out", "karaoke_anim": "none", "sing_fx": "none"}},
 ]
 
+for effect_id, label in (("snow", "镂空雪花"), ("snow_solid", "实心雪花"), ("ripple", "涟漪"),
+                         ("heart", "爱心"), ("flame", "火焰"), ("feather", "羽毛"), ("lightning", "闪电")):
+    EFFECTS.append({"id": effect_id, "name": label, "desc": f"{label}入退场及唱字粒子",
+                    "fields": {"entry_anim": effect_id, "exit_anim": effect_id, "sing_fx": effect_id}})
+EFFECTS.append({"id": "noise", "name": "噪点溶解", "desc": "颗粒与竖纹溶解入退场",
+                "fields": {"entry_anim": "noise", "exit_anim": "noise", "sing_fx": "none"}})
+
 
 def template(tid: str | None) -> dict:
     return next((t for t in TEMPLATES if t["id"] == tid), TEMPLATES[0])
@@ -232,7 +239,10 @@ POP_RUBY_GAP = 0.16  # x font size: clears the 130 % intro pop of a full-height 
 
 
 def apply_effect(style, eff: dict):
-    style = replace(style, **eff["fields"])
+    fields = dict(eff["fields"])
+    if fields.get("karaoke_anim") == "scanline" and hasattr(style, "scanline_enabled"):
+        fields.update(karaoke_anim="none", scanline_enabled=True)
+    style = replace(style, **fields)
     if style.karaoke_anim in POP_ANIMS:
         gap = round(style.font_size_px * POP_RUBY_GAP)
         style = replace(style, ruby_gap_px=max(int(style.ruby_gap_px or 0), gap))

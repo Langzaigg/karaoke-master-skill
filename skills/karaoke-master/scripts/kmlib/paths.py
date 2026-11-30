@@ -60,6 +60,10 @@ def _find_repo_root() -> Path | None:
     env = os.environ.get("KM_REPO")
     if env:
         return Path(env).resolve()
+    from .upstream import engine_dir
+    pinned = engine_dir(km_home())
+    if (pinned / "krok_helper/lyrics_timing/src/strange_uta_game").is_dir():
+        return pinned
     for parent in [SKILL_DIR, *SKILL_DIR.parents]:
         if (parent / "krok_helper" / "__init__.py").is_file():
             return parent
@@ -111,6 +115,10 @@ def ensure_repo_on_path() -> None:
     if not (SUG_SRC / "strange_uta_game").is_dir():
         raise RuntimeError(
             f"SUG 子模块未初始化：请在 {REPO_ROOT} 运行 git submodule update --init --recursive")
+    from .upstream import SKIA_EXE, TAG
+    sidecar = km_home() / "tools" / TAG / SKIA_EXE
+    if sidecar.is_file():
+        os.environ.setdefault("KROK_SUBTITLE_SKIA_RENDERER", str(sidecar))
     for entry in (str(SUG_SRC), str(REPO_ROOT)):
         if entry not in sys.path:
             sys.path.insert(0, entry)

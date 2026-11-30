@@ -213,7 +213,7 @@ def _utaten_variants(queries: list[str]) -> list[str]:
     return out
 
 
-def search(queries: list[str], *, utaten_queries: list[str] | None = None, fetch_top: int = 5) -> list[dict]:
+def search(queries: list[str], *, utaten_queries: list[str] | None = None, artist: str = "", diagnostics: list[str] | None = None, fetch_top: int = 5) -> list[dict]:
     """Search all providers. UtaTen (furigana) is queried separately as the
     workbench does; returns candidate dicts with parsed lines."""
     svc = _service()
@@ -230,18 +230,28 @@ def search(queries: list[str], *, utaten_queries: list[str] | None = None, fetch
             seen.add(key)
             found.append(c)
 
-    for q in _utaten_variants(utaten_queries or queries):
+    def report(messages):
+        if diagnostics is not None:
+            for msg in messages:
+                if msg not in diagnostics:
+                    diagnostics.append(msg)
+
+    for q in _utaten_variants(utaten_queries or queries) or ([""] if artist else []):
         try:
-            add(svc.search(q, provider_ids=("utaten",), limit=3)[:2])
-        except Exception:
-            pass
+            batch = svc.search_batch(q, provider_ids=("utaten",), limit=3, artist=artist)
+            add(batch.results[:2])
+            report(batch.errors)
+        except Exception as exc:
+            report([f"UtaTen: {exc}"])
         if any(c.provider_id == "utaten" for c in found):
             break
     for q in queries:
         try:
             batch = svc.search_batch(q, provider_ids=DEFAULT_LYRICS_PROVIDER_IDS, limit=12)
             add(batch.results[:fetch_top])
-        except Exception:
+            report(batch.errors)
+        except Exception as exc:
+            report([str(exc)])
             try:
                 add(svc.search(q, limit=12)[:fetch_top])
             except Exception:

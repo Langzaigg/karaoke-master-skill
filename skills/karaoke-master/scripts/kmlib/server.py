@@ -72,6 +72,8 @@ mimetypes.add_type("image/webp", ".webp")
 
 # Actions the server runs itself through ``km.py ui-action`` (no agent needed).
 TOOL_ACTIONS = {
+    "studio",
+    "lookup_lyrics",
     "preview_styles",   # re-render template / effect / singer previews
     "preview_frame",    # engine-render one frame at time t (stage 3)
     "edit_timing",      # manual nudges / 平滑走字 from the review table
@@ -504,6 +506,21 @@ class Handler(BaseHTTPRequestHandler):
             if WEB_DIR.resolve() not in target.parents:
                 return self._send_error(403, "forbidden")
             self._serve_file(target)
+        elif route == "/api/export-preview.mp4":
+            job = self.store.load()
+            record = next((e for e in job.get("exports", []) if e.get("kind") == "preview" and e.get("state") == "done"), None)
+            if not record:
+                return self._send_error(404, "尚无实渲片段")
+            path = self.store.abs(record["path"])
+            if path.suffix.lower() != ".mp4":
+                return self._send_error(404, "片段文件不存在")
+            self._serve_file(path)
+        elif route == "/api/studio":
+            from . import studio, styles
+            try:
+                self._send_json({**studio.catalog(), "effects": {e["id"]: e["name"] for e in styles.EFFECTS}})
+            except Exception as exc:
+                self._send_error(503, str(exc))
         elif route == "/api/job":
             try:
                 self._send_json(self._job_payload())

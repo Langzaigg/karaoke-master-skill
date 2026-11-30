@@ -306,8 +306,11 @@ def cmd_analyze(args) -> int:
         store.update(lambda st: st.setdefault("analysis", {}).update(asr_progress=round(p, 3), asr_detail=msg))
 
     lang = (store.load().get("song") or {}).get("language") or "ja"
-    analysis.run_asr(vocals, out, model=args.asr_model, language=lang, progress=asr_cb)
-    store.update(lambda st: st.setdefault("analysis", {}).update(asr="analysis/asr.json", asr_model=args.asr_model,
+    model = args.asr_model or st["options"].get("asr_model") or st.get("analysis", {}).get("asr_model") or "large-v3-turbo"
+    analysis.run_asr(vocals, out, model=model, language=lang, progress=asr_cb)
+    if args.asr_model:
+        store.update(lambda job: job["options"].update(asr_model=model))
+    store.update(lambda st: st.setdefault("analysis", {}).update(asr="analysis/asr.json", asr_model=model,
                                                                  asr_seconds=round(time.time() - t0, 1)))
     store.set_status("素材分析完成", "working")
     data = read_json(out)
@@ -329,7 +332,13 @@ def cmd_lyrics_search(args) -> int:
     if not queries:
         raise SystemExit("缺少检索词：先 km.py set --song '{\"title\":..}' 或传 --query")
     store.set_status(f"正在检索歌词：{queries[0]}", "working")
-    cands = lyrics.search(queries, utaten_queries=args.utaten_query)
+    diagnostics = []
+    cands = lyrics.search(queries, utaten_queries=args.utaten_query or ([song["title"]] if song.get("title") else None),
+                          artist=args.utaten_artist if args.utaten_artist is not None else song.get("artist", ""),
+                          diagnostics=diagnostics)
+    store.update(lambda job: job["lyrics"].update(search_errors=diagnostics))
+    for message in diagnostics:
+        store.log("歌词来源：" + message)
     old = read_json(store.dir / "lyrics" / "candidates.json", []) or []
     # keep what the user gave (their LRC) next to the new search results
     cands += [c for c in old if c.get("provider") == "user"]
@@ -758,6 +767,21 @@ def _align_blocks(lines: list[dict], window: tuple[float, float], activity: list
     return out
 
 
+def _alignment_model(store, args, progress=None):
+    from . import sugbridge
+    chosen = args.align_model or store.load()["options"].get("align_model") or sugbridge.ALIGN_MODEL_ID
+    folder = sugbridge.ensure_align_model(progress, model_id=chosen)
+    from strange_uta_game.backend.application.ai_timing.local_models import local_model_fingerprint
+    fingerprint = local_model_fingerprint(folder)
+    def remember(job):
+        job.setdefault("analysis", {}).update(align_model=chosen, align_model_fingerprint=fingerprint)
+        if args.align_model:
+            job["options"]["align_model"] = chosen
+    store.update(remember)
+    store.log(f"强制对齐模型：{chosen}（{folder}）")
+    return folder
+
+
 def cmd_timing(args) -> int:
     from . import analysis, media, sugbridge
     from .paths import ffmpeg_exe
@@ -830,7 +854,7 @@ def cmd_timing(args) -> int:
             return 0
         # 4 align ---------------------------------------------------------
         store.step("align", state="running", detail="准备对齐模型")
-        model_dir = sugbridge.ensure_align_model(lambda pct, msg: store.step("align", progress=pct / 1000.0, detail=f"下载对齐模型 {msg}"))
+        model_dir = _alignment_model(store, args, lambda pct, msg: store.step("align", progress=pct / 1000.0, detail=f"下载对齐模型 {msg}"))
         t0 = time.time()
         last = [0.0]
 
@@ -943,6 +967,23 @@ def cmd_realign(args) -> int:
     idx = _ranges(args.lines, n)
     if not idx:
         raise SystemExit("行号无效")
+    if getattr(args, "engine", None):
+        from .align_check import compare
+        from argparse import Namespace
+        import hashlib
+        import tempfile
+        if not args.english or (st["song"].get("language") or "").split("-")[0] != "en":
+            raise ValueError("--engine 用于 --english 英文逐词重对齐；日文可用 align-check 比较字首")
+        if idx != list(range(idx[0], idx[-1]+1)):
+            raise ValueError("请为模型选择一个连续的歌词片段")
+        window = tuple(map(float,args.window.split(","))) if args.window else None
+        with tempfile.TemporaryDirectory(dir=store.dir) as tmp:
+            ops = Path(tmp)/"word-ops.json"
+            result = compare(store,idx[0]+1,idx[-1]+1,None,window,args.engine,ops)
+            report = read_json(Path(result["report"]))
+            if hashlib.sha256(store.abs("timing/project.sug").read_bytes()).hexdigest() != report["reference_sug_sha256"]:
+                raise ValueError("推理期间工程时间轴已变化，请重新对齐")
+            return cmd_edit(Namespace(job=args.job, ops="@"+str(ops)))
     if getattr(args, "english", False):
         return _realign_english(store, st, project, idx, args)
     if args.window:
@@ -955,7 +996,7 @@ def cmd_realign(args) -> int:
         seg_end = (st.get("segment") or {}).get("end") or st["media"]["source"]["duration"]
         b = (nxt + 0.3) if nxt else float(seg_end)
     store.set_status(f"重新对齐第 {idx[0] + 1}-{idx[-1] + 1} 行（{a:.1f}–{b:.1f} 秒）", "working")
-    model_dir = sugbridge.ensure_align_model()
+    model_dir = _alignment_model(store, args)
     from . import accel
 
     stats = sugbridge.align(project, store.abs(st["media"]["vocals"]), ai_python=str(analysis.ai_python()),
@@ -1147,7 +1188,7 @@ def _english_timing(store: JobStore, st: dict, project, idx: list[int], args) ->
         subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(store.abs(st["media"]["vocals"])),
                         "-filter_complex", graph, "-map", "[out]", "-ac", "1", "-ar", "16000", str(clip)], check=True)
         store.set_status(f"英文识别：第 {', '.join(str(i + 1) for i in idx)} 行", "working")
-        out = analysis.run_asr(clip, tmp / "english_asr.json", language="en", device=args.device)
+        out = analysis.run_asr(clip, tmp / "english_asr.json", model=st.get("analysis", {}).get("asr_model") or "large-v3-turbo", language="en", device=args.device)
         asr_words = []
         for seg in read_json(out).get("segments", []):
             for w in seg.get("words") or []:
@@ -1539,6 +1580,18 @@ def cmd_previews(args) -> int:
     return render.cmd_previews(JobStore(args.job), args.only)
 
 
+def cmd_studio(args) -> int:
+    from . import studio
+    store = JobStore(args.job)
+    if args.catalog:
+        _p(studio.catalog())
+        return 0
+    patch = _json_arg(args.patch) if args.patch else {}
+    patch.update({k:v for k,v in vars(args).items() if k not in {"cmd","job","catalog","patch"} and v is not None})
+    _p(studio.apply(store, patch) if patch else store.load()["options"].get("studio", {}))
+    return 0
+
+
 def cmd_style(args) -> int:
     from . import render
 
@@ -1581,7 +1634,7 @@ def cmd_export(args) -> int:
     if args.cast_delay is not None:  # persisted: on / off vocal and Hi-Res redone later use it too
         store.update(lambda s: s.setdefault("options", {}).update(cast_delay_ms=int(args.cast_delay)))
         store.log(f"投屏延迟设为 {int(args.cast_delay):+d} ms（画面比声音提前）")
-    return render.cmd_export(store, [k.strip() for k in args.kinds.split(",") if k.strip()], clip=args.clip)
+    return render.cmd_export(store, [k.strip() for k in args.kinds.split(",") if k.strip()], clip=args.clip, start=args.start, end=args.end)
 
 
 def cmd_mv(args) -> int:
@@ -1934,10 +1987,17 @@ def cmd_oped(args) -> int:
     return 0
 
 
+def _refresh_master_for_mux(store, video):
+    from . import tracks, render
+    if not video and tracks.master_stale(store):
+        render.cmd_export(store, ["mp4"])
+
+
 def cmd_versions(args) -> int:
     from . import versions
 
     store = JobStore(args.job)
+    _refresh_master_for_mux(store, args.video)
     outs = versions.cmd_versions(store, video=args.video, on=args.on, offs=args.off, align=not args.no_align)
     entry = next((e for e in store.load().get("exports", []) if e["kind"] == "onoff"), {})
     _p({"outputs": [str(p) for p in outs], "notes": entry.get("notes", [])})
@@ -1951,6 +2011,7 @@ def cmd_hires(args) -> int:
     try:
         on = (_ncm_ready([args.on], log=store.log) or [None])[0] if args.on else None
         offs = _ncm_ready(args.off, log=store.log) if args.off else None
+        _refresh_master_for_mux(store, args.video)
         outs = hires.cmd_hires(store, on=on, offs=offs, video=args.video, align=not args.no_align)
     except BaseException as exc:
         from . import render
@@ -2379,6 +2440,18 @@ def cmd_ui_action(args) -> int:
             from . import mv
 
             mv.refresh_montage_plan(store)
+        elif kind == "lookup_lyrics":
+            from argparse import Namespace
+            query = str(payload.get("title") or "").strip()
+            artist = str(payload.get("artist") or "").strip()
+            cmd_lyrics_search(Namespace(job=str(store.dir), query=[" ".join(filter(None,(query,artist)))],
+                                        utaten_query=[query], utaten_artist=artist))
+        elif kind == "studio":
+            from . import studio
+            studio.apply(store, payload)
+            from . import render
+            render.studio_sample(store)
+            store.set_status("已更新字幕样式，可在当前时刻查看引擎帧", None)
         elif kind == "set_option":
             from . import render
 
@@ -2400,7 +2473,7 @@ def cmd_ui_action(args) -> int:
                 store.update(lambda st: st.setdefault("options", {}).update(hires=payload["hires"]))
             if payload.get("remember"):  # 下次打开页面沿用这次的勾选（与阶段一口径相同）
                 store.update(lambda st: st.setdefault("options", {}).update(outputs=list(kinds)))
-            render.cmd_export(store, kinds, clip=payload.get("clip"))
+            render.cmd_export(store, kinds, clip=payload.get("clip"), start=payload.get("start", 0.0), end=payload.get("end"))
         else:
             store.log(f"未知操作 {kind}")
     except Exception as exc:
@@ -2432,6 +2505,7 @@ DISPATCH = {
     "realign": cmd_realign,
     "edit": cmd_edit,
     "singers": cmd_singers,
+    "studio": cmd_studio,
     "style": cmd_style,
     "qa": cmd_qa,
     "wavecheck": cmd_wavecheck,

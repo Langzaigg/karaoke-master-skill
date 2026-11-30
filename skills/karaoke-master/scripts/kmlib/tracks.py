@@ -141,25 +141,35 @@ def sug_stamp(store: JobStore) -> str:
         return ""
 
 
-def master_stale(store: JobStore, st: dict | None = None) -> bool:
-    """成品 MP4 的画面是否落后于当前时间轴（没有母版也算）。
+def visual_stamp(store: JobStore, st: dict) -> str:
+    """Inputs to the composited master, including independently edited visual assets."""
+    import hashlib
+    import json
+    from . import render
+    from .upstream import REVISION
+    opts = st.get("options") or {}
+    advanced = opts.get("studio") or {}
+    background = render._base_background(store, st)
+    files = {}
+    for raw in [background.get("path"), advanced.get("kra"), advanced.get("scanline_image"),
+                (opts.get("overrides") or {}).get("scanline_image_path")]:
+        if raw:
+            path = store.abs(raw)
+            if path.is_file():
+                stat = path.stat()
+                files[str(path)] = [stat.st_size, stat.st_mtime_ns]
+    excluded = {"outputs", "output_dir", "hires"}
+    payload = [REVISION, sug_stamp(store), {k: v for k,v in opts.items() if k not in excluded},
+               st.get("song"), st.get("segment"), st.get("media", {}).get("source"), background, files]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
-    on / off vocal 与 Hi-Res 混流只是 ``-c:v copy`` 复制母版视频流再换音轨，
-    母版过期时它们会静默沿用旧画面——所以这几项导出前必须确保母版是最新的。
-    """
+
+def master_stale(store: JobStore, st: dict | None = None) -> bool:
     st = st if st is not None else store.load()
-    master = master_mp4(store, st)
-    if master is None or not master.is_file():
+    if not master_mp4(store, st):
         return True
-    record = next((e for e in st.get("exports", [])
-                   if e.get("kind") == "mp4" and e.get("state") == "done"), {})
-    stamp, current = record.get("sug_stamp"), sug_stamp(store)
-    if stamp and current:
-        return stamp != current
-    try:  # 早期导出的记录没有指纹：按文件时间比较，母版不比时间轴旧就算一致
-        return (store.dir / "timing" / "project.sug").stat().st_mtime > master.stat().st_mtime + 1.0
-    except OSError:
-        return False
+    record = next((e for e in st.get("exports", []) if e.get("kind") == "mp4" and e.get("state") == "done"), {})
+    return record.get("visual_stamp") != visual_stamp(store, st)
 
 
 def default_sources(store: JobStore, st: dict) -> tuple[Path | None, list[Path]]:
@@ -192,6 +202,7 @@ def register_hires(store: JobStore, on: str | None, offs: list[str] | None = Non
     st = store.load()
     ref = store.abs(st["media"]["audio"])
     notes: list[str] = []
+    sources = {}
     result: dict = {"on": None, "offs": [], "notes": notes}
 
     def place(src: str, dest_name: str, label: str, shared: float | None = None) -> tuple[str | None, float | None]:
@@ -216,6 +227,7 @@ def register_hires(store: JobStore, on: str | None, offs: list[str] | None = Non
             notes.append(f"{label}：{p.name} 对齐 {shift:+.3f} 秒（置信 {info['confidence']:.0%}）")
         out = store.path("media", dest_name)
         export_aligned_audio(p, out, shift, None, store.log)  # WAV, keeps the source's rate / bit depth
+        sources[store.rel(out)] = {"path": str(p.resolve()), "shift": shift}
         return store.rel(out), shift
 
     on_shift = None
@@ -228,7 +240,7 @@ def register_hires(store: JobStore, on: str | None, offs: list[str] | None = Non
 
     def apply(s: dict) -> None:
         s["media"]["hires"] = {"on": result["on"], "offs": result["offs"], "notes": notes,
-                               "src_on": on, "src_offs": offs or []}
+                               "src_on": on, "src_offs": offs or [], "sources": sources}
         if result["on"]:
             s["media"]["timing_audio"] = result["on"]
         s.setdefault("options", {})["hires"] = {"on": on, "off": offs or []}
@@ -245,6 +257,7 @@ class Tracks:
     on_is_default: bool
     offs: list[Path] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    originals: dict[Path, tuple[Path,float]] = field(default_factory=dict)
 
 
 def resolve_tracks(store: JobStore, video: Path, *, on: str | None, offs: list[str] | None, align: bool = True,
@@ -257,6 +270,7 @@ def resolve_tracks(store: JobStore, video: Path, *, on: str | None, offs: list[s
     work = store.path("render", "tracks", "x").parent
     def_on, def_offs = default_sources(store, st)
     notes: list[str] = []
+    originals = {}
     say = progress or (lambda msg: None)
     # Every render (master, preview clip, MV) shares the source audio's timeline, so
     # user files are aligned against the full source audio, not the (maybe short) video.
@@ -296,6 +310,7 @@ def resolve_tracks(store: JobStore, video: Path, *, on: str | None, offs: list[s
         if not out.is_file() or out.stat().st_mtime < p.stat().st_mtime:
             export_aligned_audio(p, out, shift, None, store.log)
         notes.append(f"{label}：{p.name} 已对齐 {shift:+.3f} 秒（置信 {info['confidence']:.0%}）")
+        originals[out] = (p, shift)
         return out, shift
 
     hires = st.get("media", {}).get("hires") or {}
@@ -340,4 +355,4 @@ def resolve_tracks(store: JobStore, video: Path, *, on: str | None, offs: list[s
     has_video = bool((st.get("media") or {}).get("source", {}).get("has_video"))
     master_has_timing_audio = not (has_video and bg_type in (None, "source"))
     on_is_default = not on and (master_has_timing_audio or not registered_on)
-    return Tracks(on=Path(on_path) if on_path else None, on_is_default=on_is_default, offs=aligned_offs, notes=notes)
+    return Tracks(on=Path(on_path) if on_path else None, on_is_default=on_is_default, offs=aligned_offs, notes=notes, originals=originals)
