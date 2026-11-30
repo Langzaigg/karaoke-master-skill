@@ -2,22 +2,24 @@
 
 ## 选模型与参照
 
+新歌从音源和歌词起步。先用 `KM timing "<job>"` 生成自动初轴，再在同一份初轴上做模型对照。报告里的 `reference` 是工程当前时间，`candidate` 是模型候选时间；两者的差值用来挑选需要回听的位置。
+
 | 歌词 | 主轴与复核 | 比对单位 |
 |---|---|---|
 | 日文 | NextFire 出主轴，Echora 300M 交叉复核。需要比较大模型时再跑 `echora-700m`（含 MuQ）。 | 每句第一个演唱字及其余有独立节奏点的字；有振假名时沿用已校订的读音。 |
-| 英文 | 以手调轴或同一录音的可靠 YRC/KRC 为参照。缺逐词时间时用 Qwen3 ForcedAligner 提议词首，Echora 300M 交叉复核。 | 每个单词的起唱，一个词保留一个可拖动的块。Whisper 用于识别唱段、查漏词。 |
+| 英文 | 用 Qwen3 ForcedAligner 和 Echora 300M 交叉复核词首。有同一录音的可靠 YRC/KRC 时一并对照；缺逐词时间时，按人声起唱判断两个候选。 | 每个单词的起唱，一个词保留一个可拖动的块。Whisper 用于识别唱段、查漏词。 |
 
 优先抽查切段边界、长音接短词、重复副歌和多人换唱处。两个模型串行使用同一人声、同一版本歌词、同一窗口和相同上下句。时间取原曲坐标；投屏补偿留在导出阶段。
 
 ## 在工程上操作
 
-**日文。** 先保存 NextFire 的工程轴。以第 10–11 行为例，下面的命令把第 9、12 行带入推理，只报告目标两行。报告中 `candidate` 是 Echora 时间，`reference` 来自当前工程。手调过的工程可作为听审参照；需要单独比较原始 NextFire 输出时，在工程副本用 `realign --lines 9-12 --align-model NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn --no-words`，`--window` 取同一报告的实际起止秒，只比较中间两行。
+**日文。** 在 NextFire 生成的初轴上运行 Echora。以第 10–11 行为例，下面的命令把第 9、12 行带入推理，只报告目标两行。若要单独比较原始 NextFire 输出，可在工程副本用 `realign --lines 9-12 --align-model NextFire/mms-300m-ForcedAligner-karaoke-ja-Latn --no-words`，`--window` 取同一报告的实际起止秒，只比较中间两行。
 
 ```bash
 KM align-check "<job>" --engine echora --lines 10-11 --context-lines 1 --sug-ruby --out "<job>/analysis/ja-echora.json"
 ```
 
-**英文。** 在同一份工程轴上依次生成两份报告，按行号和原文中的词序比对两个 `candidate`。同一行的重复词分别定位。Qwen 的建议可同时保存为编辑指令，听审后在副本用 `KM edit "<job-copy>" @词首建议.json` 应用确认过的修改，再跑 `qa`。手调原轴留作回放对照。
+**英文。** 在同一份自动初轴上依次生成两份报告，按行号和原文中的词序比对两个 `candidate`。同一行的重复词分别定位。Qwen 的建议可同时保存为编辑指令，听审后在副本用 `KM edit "<job-copy>" @词首建议.json` 应用确认过的修改，再跑 `qa`。
 
 ```bash
 KM align-check "<job>" --engine qwen   --lines 10-11 --context-lines 1 --out "<job>/analysis/en-qwen.json" --write-ops 词首建议.json
@@ -30,4 +32,4 @@ KM align-check "<job>" --engine echora --lines 10-11 --context-lines 1 --out "<j
 2. **先排除切段问题。** 如果前一句末字点亮时已经听到下一句，或模型把首字钉在音频窗口边缘，带上前后句重跑，再听目标行。同词重复出现时，回听另一遍副歌，辨认换气、辅音和旋律位置。长母音或「ディ」这样共用一拍的组合，分别检查实际发音与屏幕上何时换色。
 3. **外部字幕用来定位疑点。** 先核实录音版本。若两份逐字歌词分别把同一个字标在 55.86、55.98 秒，就把这段区间视作参考，模型报 58.89 秒可记为“比两份参考都晚，至少晚约 2.9 秒”。模型间一致也可能一起错。结合分离人声、原曲或重复唱段，能听出换字才改轴；外部标点间的小差值保留为不确定性。
 
-《ALIVE》的连句复核把「だから」末字约 2.7–2.9 秒的跨句滞后消掉了，但 Echora 两档对「光の海の向こう側」的「海」仍提前约一秒。《My Blue Sky Home》的手调轴显示，Qwen 会把副歌中的 *I've* 拉到前面，Echora 也会把 *me* 拖进长音。两首歌的经验支持保留第二个模型和人声听审；模型大小、中位差或单一字幕源都不足以决定某个字该不该改。
+历史选型时，《My Blue Sky Home》用此前手调过的时间轴检验英文模型，发现 Qwen 会把副歌中的 *I've* 拉到前面，Echora 也会把 *me* 拖进长音。《ALIVE》的连句复核把「だから」末字约 2.7–2.9 秒的跨句滞后消掉了，但 Echora 两档对「光の海の向こう側」的「海」仍提前约一秒。制作新歌时，遇到这两类分歧都要回到人声确认。

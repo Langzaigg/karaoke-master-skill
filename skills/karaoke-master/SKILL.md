@@ -558,7 +558,7 @@ is busy enough) and adapt it to the song.
      with the word-level lyrics filling gaps — the same code as `realign --english`, in seconds.
      Line ends that run < 0.3 s into the next line are trimmed; stale mid-line pauses are dropped.
      `--aligner` forces the aligner anyway. It prints `mode`, `lyrics_offset`, `lyrics_agree`.
-   - **按语言交叉复核**：日文用 NextFire 主轴与 Echora 对照字首；英文用 Qwen3 ForcedAligner 与 Echora 对照词首，手调轴和可靠逐词歌词优先。进入阶段三前，分别试听句首及句中偏差最大的字词，尤其是跨句或长音后的换字。操作与实例见[日英打轴交叉复核](references/alignment-review.md)。
+   - **新歌从自动初轴开始。** `KM timing <job>` 生成第一版时间轴。日文用 Echora 复核 NextFire 的字首；英文用 Qwen3 ForcedAligner 与 Echora 对照词首。同一录音的可靠 YRC/KRC 可提供锚点。进入阶段三前，分别试听句首和句中分歧最大的字词，按实际起唱修正初轴。操作与实例见[日英打轴交叉复核](references/alignment-review.md)。
    - **拉丁字母的走字粒度 —— 默认「一个单词一个时间点」**: an English line ends up with one block per
      **letter** — accurate, but unusable in the page's 字块轨 (twenty blocks and dots per line;
      nothing can be grabbed) and the wipe reads as a letter-by-letter stutter. Unless the user asks
