@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("accel", help="硬件加速：探测显卡与 AI 运行环境能力，或写入加速设置")
     p.add_argument("--set", action="append", metavar="KEY=VALUE",
-                   help="ai_python / align_device / onnx / dml_device / asr_device / asr_compute / encoder / align_jobs；"
+                   help="ai_python / align_device / onnx / dml_device / deux_python / deux_device / asr_device / asr_compute / encoder / align_jobs；"
                         "值为 default 时恢复默认")
     p.add_argument("--quick", action="store_true", help="不探测 AI 运行环境（只列显卡与设置）")
 
@@ -129,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--await-user", action="store_true", help="状态设为等待用户确认")
 
     p = sub.add_parser("analyze", help="阶段一：提取音频、分离人声、语音识别")
+    p.add_argument("--separation", choices=("auto", "speed", "quality"), help="自动优先质量，也可指定速度 HQ 4 或质量 Deux")
     p.add_argument("job")
     p.add_argument("--skip-asr", action="store_true")
     p.add_argument("--asr-model", help="Whisper 模型名、仓库 ID 或本地 CT2 模型目录（记入工程）")
@@ -280,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-align", action="store_true")
 
     p = sub.add_parser("timing", help="阶段二：自动打轴")
+    p.add_argument("--separation", choices=("auto", "speed", "quality"), help="人声分离档位，缺省沿用工程设置")
     p.add_argument("--align-model", help="Wav2Vec2 CTC 模型仓库 ID 或本地目录，记入此工程")
     p.add_argument("job")
     p.add_argument("--device", help="cpu / cuda / xpu / xpu:1 …（缺省：安装时选定的加速方案）")
@@ -366,8 +368,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--overwrite", action="store_true", help="已存在同名输出时重新解密")
 
     p = sub.add_parser("export", help="导出工程 / 成品")
+    p.add_argument("--separation", choices=("auto", "speed", "quality"), help="自动伴奏档位，优先使用用户提供的伴奏")
     p.add_argument("job")
-    p.add_argument("--kinds", default="sug,yurika,mp4,onoff", help="sug,yurika,lrc,mp4,onoff,mv,hires")
+    p.add_argument("--kinds", default="sug,yurika,mp4,onoff", help="sug,yurika,lrc,mp4,onoff,mv,hires,alpha,cover（正式视频附封面）")
     p.add_argument("--start", type=float, default=0, help="试片起始秒")
     p.add_argument("--end", type=float, help="试片截止秒（不含）")
     p.add_argument("--clip", type=float, help="只渲染开头 N 秒的试看版（<名称> (preview).mp4）")

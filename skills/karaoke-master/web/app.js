@@ -230,6 +230,39 @@ function keyX(keys, t) {
   }
   return null;
 }
+// Use media time so pausing and scrubbing leave the glints in the same place.
+function drawStarlight(ctx, fx, ln, t, x, top, height) {
+  if (fx.width > 0) {
+    ctx.save();
+    const left = x - fx.width / 2;
+    const light = ctx.createLinearGradient(left, 0, left + fx.width, 0);
+    const edge = /^#[0-9a-f]{6}$/i.test(fx.highlight) ? fx.highlight + "00" : "transparent";
+    light.addColorStop(0, edge);
+    light.addColorStop(0.5, fx.highlight);
+    light.addColorStop(1, edge);
+    ctx.globalCompositeOperation = "source-atop";
+    ctx.fillStyle = light;
+    ctx.fillRect(left, top, fx.width, height);
+    ctx.restore();
+  }
+  const count = Math.min(10, Math.ceil(fx.count / 2));
+  for (let i = 0; i < count; i++) {
+    const phase = (t * 2.8 + i / count) % 1;
+    const birth = t - phase / 2.8;
+    const px = keyX(ln.wipe, birth);
+    if (px === null) continue;
+    const seed = Math.floor(birth * 2.8 + i / count + 0.001) * 13 + i * 7 + ln.i;
+    const py = top + height * (0.28 + (seed % 5) * 0.13 - phase * 0.52);
+    const r = fx.size * (0.32 + (seed % 3) * 0.09) * Math.sin(phase * Math.PI);
+    ctx.save(); ctx.translate(px, py); ctx.scale(r, r);
+    ctx.globalAlpha *= 0.85 * Math.sin(phase * Math.PI);
+    ctx.fillStyle = fx.colors[seed % 2];
+    ctx.beginPath(); ctx.moveTo(0, -1);
+    ctx.quadraticCurveTo(0.14, -0.14, 1, 0); ctx.quadraticCurveTo(0.14, 0.14, 0, 1);
+    ctx.quadraticCurveTo(-0.14, 0.14, -1, 0); ctx.quadraticCurveTo(-0.14, -0.14, 0, -1);
+    ctx.fill(); ctx.restore();
+  }
+}
 function drawEngineOverlay(ctx, L, t, bx, by, bw, bh) {
   const s = bw / L.w;
   const fade = (start, end, fin, fout) => clamp(Math.min((t - start) / Math.max(1e-3, fin), (end - t) / Math.max(1e-3, fout), 1), 0, 1);
@@ -254,6 +287,11 @@ function drawEngineOverlay(ctx, L, t, bx, by, bw, bh) {
     if (wx !== null) clipDraw(0, wx, split, b[3]);
     if (split > 0) for (const r of ln.rubies || []) { const rx = keyX(r.keys, t); if (rx !== null) clipDraw(r.left - 3, rx, 0, split); }
     const k0 = ln.wipe && ln.wipe.length ? ln.wipe[0][0] : ln.start, k1 = ln.wipe && ln.wipe.length ? ln.wipe[ln.wipe.length - 1][0] : ln.end;
+    if (L.starlight && wx !== null && t < k1) {
+      ctx.save(); ctx.translate(X, Y); ctx.scale(s, s);
+      drawStarlight(ctx, L.starlight, ln, t, wx, split, b[3] - split);
+      ctx.restore();
+    }
     if (t >= k0 && t <= k1) active = ln.i;
   }
   ctx.globalAlpha = 1;
@@ -288,6 +326,7 @@ function ensureDraft1() {
     options: {
       template: opts.template || "classic",
       effect: opts.effect || "classic",
+      separation: opts.separation || "auto",
       background: opts.background || { type: hasVideo ? "source" : "mv" },
       resolution: opts.resolution || "1920x1080",
       fps: fpsChoice(opts.fps),
@@ -614,7 +653,9 @@ function optCard(item, shotStyle, on, onclick) {
 function renderSingers() {
   const j = S.job; const d = S.d1; const grid = $("#singer-grid"); grid.innerHTML = "";
   const counts = {}; d.lines.forEach((l, i) => { if (l.include) counts[l.singer] = (counts[l.singer] || 0) + 1; });
-  $("#singer-hint").textContent = d.singers.length > 1 ? "每位演唱者唱过的字使用自己的颜色；在歌词列表中点击歌手标签分配" : "单人演唱时使用模板配色；添加多位演唱者即可分别配色";
+  const tinted = j.options?.singer_tints ?? (d.options.template === "moonlight");
+  const hint = tinted ? "待唱白字彩边，唱过彩字白边。合唱按参与者从上到下拼色。" : "唱过的字显示演唱者的颜色。";
+  $("#singer-hint").textContent = d.singers.length > 1 ? hint + "点击歌词列表里的歌手标签分配。" : "单人演唱时使用模板配色。添加多位演唱者即可分别配色。";
   d.singers.forEach((s) => {
     const img = ((j.previews || {}).singers || {})[s.id];
     grid.append(el("div", { class: "singer-card" },
@@ -689,6 +730,7 @@ function renderOutput() {
     srcBtn.title = sfps ? `跟随素材帧率：输出 ${sfps} fps（源视频帧率）` : "素材没有视频轨，无法跟随素材帧率";
   }
   $$("#out-fps button").forEach((b) => b.classList.toggle("on", String(b.dataset.v) === String(o.fps)));
+  $$("#out-separation button").forEach((b) => b.classList.toggle("on", b.dataset.v === (o.separation || "auto")));
   $$("#out-kinds input").forEach((c) => (c.checked = o.outputs.includes(c.value)));
   $("#opt-ruby").checked = o.ruby; $("#opt-title").checked = o.title;
   const hr = o.hires || {};
@@ -728,7 +770,7 @@ function renderMvVideo() {
       } }, "使用")));
   }
   if ((cands.items || []).length) box.append(list);
-  const loc = el("input", { type: "text", class: "grow", placeholder: "或使用本机视频文件路径，如 D:\\video\\mv.mp4" });
+  const loc = el("input", { type: "text", class: "grow", placeholder: "或填写本地视频文件路径" });
   box.append(el("div", { class: "row gap" }, loc, el("button", { class: "btn ghost sm", onclick: () => {
     const p = loc.value.trim().replace(/^"|"$/g, ""); if (!p) return; act("mv_video_local", { path: p }); toast("正在对齐本机视频…");
   } }, "使用本机视频")));
@@ -969,6 +1011,10 @@ function bindStage1() {
     act("set_option", { cast_delay_ms: v });
   });
   $$("#out-fps button").forEach((b) => b.addEventListener("click", () => { S.d1.options.fps = b.dataset.v === "source" ? "source" : +b.dataset.v; touch("options"); renderOutput(); }));
+  $$("#out-separation button").forEach((b) => b.addEventListener("click", () => {
+    S.d1.options.separation = b.dataset.v;
+    touch("options"); renderOutput();
+  }));
   $$("#out-kinds input").forEach((c) => c.addEventListener("change", () => { S.d1.options.outputs = $$("#out-kinds input").filter((x) => x.checked).map((x) => x.value); touch("options"); renderOutput(); }));
   const regHires = () => {
     const h = S.d1.options.hires || {};
@@ -1811,6 +1857,10 @@ function renderExports() {
   $("#s3-hires-box").hidden = !S.expKinds.has("hires");   // 音源输入只在勾了 Hi-Res 时才占位置
   const kinds = s3Kinds();
   const deps = kinds.includes("onoff") || kinds.includes("hires");   // 只复制成品视频流 + 换音轨
+  $("#s3-separation-row").hidden = !deps && !kinds.includes("mv");
+  const sep = $("#s3-separation");
+  sep.disabled = running;
+  sep.value = S.pendingSeparation || opts.separation || "auto";
   const hasMaster = (j.exports || []).some((e) => e.kind === "mp4" && e.state === "done");
   $("#s3-export").disabled = running || !kinds.length;
   $("#s3-exp-state").textContent = !kinds.length ? "先勾选要导出的内容"
@@ -1839,7 +1889,7 @@ function renderExports() {
       e.notes && e.notes.length ? el("div", { class: "notes" }, e.notes.join("\n")) : null,
       e.state === "running" ? el("div", { class: "pbar" }, el("i", { style: { width: Math.round((e.progress || 0) * 100) + "%" } })) : null);
     list.append(item);
-    if (e.state === "running" && e.preview) list.append(el("img", { src: fileUrl(e.preview) + "?r=" + (e.frames || e.progress), style: { width: "100%", borderRadius: "10px", border: "1px solid var(--line)" } }));
+    if (e.preview && (e.state === "running" || e.kind === "cover")) list.append(el("img", { src: fileUrl(e.preview) + "?r=" + (e.revision || e.frames || e.progress), style: { width: "100%", borderRadius: "10px", border: "1px solid var(--line)" } }));
   }
 }
 
@@ -1978,9 +2028,10 @@ function rubyFromChars(chars, paint = null) {
 function paintOf(name) {
   const w = S.ws && S.ws.by_name && S.ws.by_name[name];
   const s = ((S.job.song || {}).singers || []).find((x) => x.name === name);
-  return { color: (w && w.color) || (s && s.color) || "#888888", bands: w && w.bands && w.bands.length > 1 ? w.bands : null };
+  return { color: (w && w.color) || (s && s.color) || "#888888", bands: w && w.bands && w.bands.length > 1 ? w.bands : null, stops: w?.afterStops };
 }
 function paintCss(p) {
+  if (p.bands && p.stops) return "linear-gradient(to bottom, " + p.stops.map(([pos, c]) => `${c} ${pos}%`).join(", ") + ")";
   if (p.bands) return "linear-gradient(to bottom, " + p.bands.map((c, i, a) => `${c} ${(i / a.length * 100).toFixed(1)}% ${((i + 1) / a.length * 100).toFixed(1)}%`).join(", ") + ")";
   return `linear-gradient(${p.color}, ${p.color})`;
 }
@@ -2366,11 +2417,14 @@ function bindStage3() {
   s3KindBoxes().forEach((c) => c.addEventListener("change", () => {
     S.expTouched = true; S.expKinds = new Set(s3Kinds()); renderExports();
   }));
+  $("#s3-separation").addEventListener("change", (ev) => { S.pendingSeparation = ev.target.value; });
   $("#s3-export").addEventListener("click", () => {
     const kinds = s3Kinds();
     if (!kinds.length) { toast("先勾选要导出的内容"); return; }
     S.expTouched = false;
-    act("export", { kinds, hires: kinds.includes("hires") ? hiresPayload() : undefined, remember: true });
+    act("export", { kinds, hires: kinds.includes("hires") ? hiresPayload() : undefined,
+      separation: S.pendingSeparation || undefined, remember: true });
+    S.pendingSeparation = null;
     const deps = kinds.includes("onoff") || kinds.includes("hires");
     const heavy = deps || kinds.includes("mp4") || kinds.includes("alpha");
     toast("开始导出：" + kinds.map((k) => KIND_LABEL[k] || k).join(" + ")
@@ -2772,8 +2826,9 @@ function drawOverlay() {
     const y = w.row === 0 ? baseY - fs - gap - (ws.ruby ? rfs : 0) : baseY;
     const x = w.row === 0 ? bx + margin : bx + bw - margin - total;
     const sg = S.view.singers.find((s) => s.id === l.singer); const scol = sg && ws.by_name && ws.by_name[sg.name];
-    const after = scol ? { ...ws.after, top: scol.top, bottom: scol.bottom, bands: scol.bands } : ws.after;
-    drawKaraLine(ctx, l, widths, x, y, fs, rfs, ws, ws.before, null, t, k);
+    const before = scol?.strokeStops ? { ...ws.before, strokeStops: scol.strokeStops } : ws.before;
+    const after = scol ? { ...ws.after, top: scol.top, bottom: scol.bottom, bands: scol.bands, stops: scol.afterStops, stroke: scol.afterStops ? "#FFFFFF" : ws.after.stroke } : ws.after;
+    drawKaraLine(ctx, l, widths, x, y, fs, rfs, ws, before, null, t, k);
     // wipe clip
     ctx.save(); ctx.beginPath(); let cx = x;
     l.chars.forEach((c, i) => { const p = charProgress(c, t); if (p) ctx.rect(cx - 2, y - fs - rfs * 1.4, widths[i] * p + 2, fs * 1.6 + rfs * 1.4); cx += widths[i]; });
@@ -2784,17 +2839,24 @@ function drawOverlay() {
 }
 
 function drawKaraLine(ctx, l, widths, x, y, fs, rfs, ws, col, glow, t, k) {
-  const grad = ctx.createLinearGradient(0, y - fs * 0.85, 0, y + fs * 0.1);
-  if (col.bands && col.bands.length > 1) col.bands.forEach((c, i, a) => { grad.addColorStop(i / a.length, c); grad.addColorStop(Math.max(i / a.length, (i + 1) / a.length - 0.001), c); }); // 拼色
-  else { grad.addColorStop(0, col.top); grad.addColorStop(1, col.bottom); }
+  function gradient(baseline, size) {
+    const grad = ctx.createLinearGradient(0, baseline - size * 0.85, 0, baseline + size * 0.1);
+    if (col.stops || col.strokeStops) (col.stops || col.strokeStops).forEach(([pos, color]) => grad.addColorStop(pos / 100, color));
+    else if (col.bands && col.bands.length > 1) col.bands.forEach((c, i, a) => { grad.addColorStop(i / a.length, c); grad.addColorStop(Math.max(i / a.length, (i + 1) / a.length - 0.001), c); });
+    else { grad.addColorStop(0, col.top); grad.addColorStop(1, col.bottom); }
+    return grad;
+  }
+  const grad = gradient(y, fs);
+  const rubyGrad = ws.ruby ? gradient(y - fs * 0.92, rfs) : null;
   ctx.lineJoin = "round"; ctx.textBaseline = "alphabetic";
   const strokeW = ws.stroke * k, stroke2W = (ws.stroke2 || 0) * k;
   const passes = (font, size, yy, text, cx) => {
     ctx.font = font;
     if (stroke2W > 0) { ctx.strokeStyle = col.stroke2; ctx.lineWidth = (strokeW + stroke2W) * 2; ctx.strokeText(text, cx, yy); }
-    ctx.strokeStyle = col.stroke; ctx.lineWidth = strokeW * 2; ctx.strokeText(text, cx, yy);
+    const paint = yy === y ? grad : rubyGrad;
+    ctx.strokeStyle = col.strokeStops ? paint : col.stroke; ctx.lineWidth = strokeW * 2; ctx.strokeText(text, cx, yy);
     if (glow) { ctx.shadowColor = glow; ctx.shadowBlur = (ws.glow || 10) * k * 2; }
-    ctx.fillStyle = grad; ctx.fillText(text, cx, yy); ctx.shadowBlur = 0;
+    ctx.fillStyle = col.strokeStops ? "#FFFFFF" : paint; ctx.fillText(text, cx, yy); ctx.shadowBlur = 0;
   };
   const font = `${ws.weight} ${fs}px "${ws.font}", "Yu Gothic UI", "Meiryo", sans-serif`;
   const rfont = `${ws.weight} ${rfs}px "${ws.font}", "Yu Gothic UI", "Meiryo", sans-serif`;

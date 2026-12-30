@@ -37,7 +37,9 @@ def qt_app():
     elif os.name != "nt":
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     if os.environ.get("QT_QPA_PLATFORM") == "offscreen" and os.name == "nt":
-        os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+        windows = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
+        if windows:
+            os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(windows, "Fonts"))
     ensure_repo_on_path()
     from PyQt6.QtWidgets import QApplication
 
@@ -57,7 +59,7 @@ def build_style(st: dict, height: int, *, include_title: bool = True, first_line
     )
 
     opts = st.get("options", {})
-    tpl = styles.template(opts.get("template"))
+    tpl = styles.template(opts.get("template"), singer_tints=opts.get("singer_tints"))
     eff = styles.effect(opts.get("effect"))
     style = styles.apply_template(Style(), tpl)
     advanced = opts.get("studio") or {}
@@ -89,8 +91,15 @@ def build_style(st: dict, height: int, *, include_title: bool = True, first_line
     else:
         style = replace(style, title_overlays=[replace(t, enabled=False) for t in style.title_overlays])
     if advanced:
-        style = studio.decorate(style, advanced)
+        style = studio.decorate(style, advanced, preserve_roles=bool(tpl.get("singer_tints") and len(singers) > 1))
         style = styles.apply_overrides(style, opts.get("overrides"))
+        if advanced.get("intro_top_until"):
+            from krok_helper.subtitle_render.domain.models import LyricsLayout
+
+            intro = LyricsLayout(name="片头避让下方署名", layout_id="km-intro-top",
+                                 line_y_position="top", line_y_margin_px=132, line_gap_px=42,
+                                 line_alignments=["left", "right"])
+            style = replace(style, layouts=[*style.layouts, intro])
     style = rescale_layout_sizes(style, height)
     style = rescale_font_sizes(style, height)
     return style
@@ -116,6 +125,20 @@ def load_track(sug_path: Path, style, *, ruby: bool = True, advanced: dict | Non
         if not ruby:
             t.rubies = []
         t.page_plan = build_page_plan(t, SubtitleLoadingSettings(), style)
+        if advanced.get("intro_top_until"):
+            from krok_helper.subtitle_render.engine.layout.page.plan import (
+                renderable_line_indices, set_pages_layout, timing_line_start_ms,
+            )
+
+            # Keep the full page together, including its waiting line.
+            indices = iter(renderable_line_indices(t))
+            pages = (p for section in t.page_plan.sections for p in section.pages)
+            top = []
+            for n, page in enumerate(pages):
+                lines = [t.lines[next(indices)] for _ in range(page.line_count)]
+                if lines and timing_line_start_ms(lines[0]) < float(advanced["intro_top_until"]) * 1000:
+                    top.append(n)
+            set_pages_layout(t, style, top, "km-intro-top")
         project_page_plan_to_legacy_fields(t, style)
     return tracks[0], tracks[1:]
 
@@ -554,7 +577,7 @@ def write_web_style(store: JobStore, refresh: bool = True) -> dict:
     qt_app()
     st = store.load()
     opts = st.get("options", {})
-    tpl = styles.template(opts.get("template"))
+    tpl = styles.template(opts.get("template"), singer_tints=opts.get("singer_tints"))
     eff = styles.effect(opts.get("effect"))
     singers = st["song"].get("singers") or []
     colors = styles.singer_colors(singers, opts.get("singer_styles"))
@@ -617,7 +640,7 @@ def output_dir(store: JobStore, st: dict) -> Path:
 
 def _safe_name(st: dict) -> str:
     song = st.get("song", {})
-    base = " - ".join(x for x in (song.get("artist"), song.get("title")) if x) or st["id"]
+    base = " - ".join(x for x in (song.get("title"), song.get("artist")) if x) or st["id"]
     return re.sub(r"[\\/:*?\"<>|]+", "_", base).strip()[:80]
 
 
@@ -625,11 +648,24 @@ def _record_export(store: JobStore, kind: str, **fields) -> None:
     def apply(st: dict) -> None:
         items = [e for e in st.get("exports", []) if e.get("kind") != kind]
         items.append({"kind": kind, **fields})
-        order = ["preview", "sug", "yurika", "lrc", "mp4", "alpha", "onoff", "mv", "hires"]
+        order = ["preview", "sug", "yurika", "lrc", "mp4", "alpha", "onoff", "mv", "hires", "cover"]
         items.sort(key=lambda e: order.index(e["kind"]) if e["kind"] in order else 9)
         st["exports"] = items
 
     store.update(apply)
+
+
+def _export_cover(store, st, bg):
+    from .cover import save_cover
+
+    out = output_dir(store, st) / f"{_safe_name(st)} (封面).jpg"
+
+    def generate():
+        fields = save_cover(store, st, bg, out)
+        _record_export(store, "cover", state="done", label="歌曲封面", path=store.rel(out), **fields)
+        store.log(f"已生成封面：{out.name}")
+
+    _guarded(store, "cover", "歌曲封面", generate)
 
 
 def cmd_export(store: JobStore, kinds: list[str], *, clip: float | None = None, start: float = 0.0, end: float | None = None) -> int:
@@ -638,6 +674,11 @@ def cmd_export(store: JobStore, kinds: list[str], *, clip: float | None = None, 
     from . import sugbridge
 
     st = store.load()
+    if kinds == ["cover"]:
+        if clip is not None or start or end is not None:
+            raise ValueError("单独导出封面时请用 cover.time 指定取帧位置")
+        _export_cover(store, st, _base_background(store, st))
+        return 0
     sug_src = store.dir / "timing" / "project.sug"
     advanced = st["options"].get("studio") or {}
     if not sug_src.is_file() and not advanced.get("kra"):
@@ -730,7 +771,9 @@ def cmd_export(store: JobStore, kinds: list[str], *, clip: float | None = None, 
             _record_export(store, "hires", state="error", label="Hi-Res 混流（MKV）", path="", error=str(exc))
             store.set_status(f"Hi-Res 混流失败：{exc}", "error")
             raise
-            raise
+    if "cover" in kinds or (st["options"].get("cover") is not False and
+                            set(kinds).intersection({"mp4", "onoff", "alpha", "mv", "hires"})):
+        _export_cover(store, st, bg)
     return 0
 
 

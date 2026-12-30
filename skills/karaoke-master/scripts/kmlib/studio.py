@@ -227,7 +227,7 @@ def apply_layout_font(style, values):
     return style
 
 
-def decorate(style, values):
+def decorate(style, values, *, preserve_roles=False):
     from krok_helper.subtitle_render.domain.band_presets import band_preset
     from krok_helper.subtitle_render.domain.models import resolve_lit_bpm_timing
 
@@ -303,9 +303,10 @@ def decorate(style, values):
             return replace(owner, karaoke_colors=replace(colors, after=after))
 
         style = material(style)
-        changes["custom_style_schemes"] = {
-            key: material(role) for key, role in style.custom_style_schemes.items()
-        }
+        if not preserve_roles:  # A material would erase the singer gradients during the wipe.
+            changes["custom_style_schemes"] = {
+                key: material(role) for key, role in style.custom_style_schemes.items()
+            }
     return resolve_lit_bpm_timing(replace(style, **changes))
 
 

@@ -77,8 +77,22 @@ def build(store: JobStore) -> dict:
     sug = store.dir / "timing" / "project.sug"
     if not sug.is_file() and not (st["options"].get("studio") or {}).get("kra"):
         return {}
+    from dataclasses import replace as _replace
+
     W, H, _fps = render._output_size(st)
     style = render.build_style(st, H, first_line_start=render._first_line_start(store))
+    starlight = None
+    if st["options"].get("effect") == "starlight":
+        # A snapshot at the release freezes particles above the last character.
+        # Keep the cached glyphs clean and drive the preview from the wipe clock.
+        starlight = {
+            "width": style.scanline_width_px * H / 1080 if style.scanline_enabled else 0,
+            "highlight": style.scanline_color,
+            "colors": [style.fx_particle_color, style.fx_particle_color2],
+            "size": style.fx_particle_size_em * style.font_size_px,
+            "count": style.fx_particle_count if style.sing_fx == "twinkle" else 0,
+        }
+        style = _replace(style, scanline_enabled=False, sing_fx="none")
     track, extras = render.load_track(sug, style, ruby=(st.get("options") or {}).get("ruby", True), advanced=st["options"].get("studio"))
     duration = float(st["media"]["source"]["duration"])
     schedule = P.display_schedule_for_style(track, style, logical_w=W, logical_h=H)
@@ -88,8 +102,6 @@ def build(store: JobStore) -> dict:
     rev = int(time.time() * 1000)
     # per-line cache: a line whose style, content, timing, singer and display slot are unchanged
     # keeps its sprites (singer / timing edits on the review page re-render only those lines)
-    from dataclasses import replace as _replace
-
     schemes = dict(getattr(style, "custom_style_schemes", None) or {})
     style_sig = _sig(_replace(style, custom_style_schemes={}), W, H)  # + each line's own singers below
     prev = read_json(store.path("render", "web_layout.json")) or {}
@@ -218,6 +230,8 @@ def build(store: JobStore) -> dict:
     data = {"version": 1, "w": W, "h": H, "rev": rev, "lines": lines_out,
             "entry_ms": int(getattr(style, "entry_lead_ms", 300) or 300),
             "exit_ms": int(getattr(style, "exit_fade_ms", 300) or 300)}
+    if starlight:
+        data["starlight"] = starlight
     data["title"] = _title_sprite(store, track, style, W, H, duration, rev)
     # lines wider than the frame (the renderer clips them) → split_line
     data["overflow"] = [l["i"] for l in lines_out if l["box"][0] <= 1 or l["box"][0] + l["box"][2] >= W - 1]

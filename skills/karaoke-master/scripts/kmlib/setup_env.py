@@ -160,7 +160,8 @@ def status(home: Path | None = None) -> dict:
             "检测到显卡但尚未启用硬件加速：运行 km.py accel 查看可用设备，并按 SKILL.md「Hardware acceleration」尝试",
         "models": {
             "align": any((models / "align").glob("*/manifest.json")) if (models / "align").is_dir() else False,
-            "separation": (models / "separation" / "UVR-MDX-NET-Inst_HQ_3.onnx").is_file(),
+            "separation": (models / "separation" / "UVR-MDX-NET-Inst_HQ_4.onnx").is_file(),
+            "separation_quality": (models / "separation" / "mel-band-roformer-deux" / "becruily_deux.ckpt").is_file(),
             "whisper": (models / "whisper").is_dir() and any((models / "whisper").rglob("model.bin")),
             "note": "缺失的模型在首次使用时自动下载（对齐 ~1.2GB，分离 ~60MB，识别 ~0.8GB）",
         },

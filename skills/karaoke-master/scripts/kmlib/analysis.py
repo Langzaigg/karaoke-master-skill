@@ -2,17 +2,18 @@
 
 Heavy models run in the AI runtime venv (``KM_HOME/ai_venv``) as subprocesses:
 
-* separation → SUG ``StandaloneVocalSeparator`` (audio-separator,
-  ``UVR-MDX-NET-Inst_HQ_3.onnx``), the same engine the timing module uses;
+* separation → UVR MDX-Net Inst HQ 4 (speed) or Mel-Band RoFormer Deux (quality);
 * ASR        → ``scripts/ai/asr.py`` (faster-whisper, word timestamps);
 * alignment  → SUG forced-alignment worker (see ``sugbridge.align``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Callable, Optional
@@ -47,50 +48,102 @@ def timing_audio(store, st: dict) -> Path:
 
 
 # ------------------------------------------------------------------ separation
-def separate_vocals(audio: Path, *, progress: Optional[ProgressCb] = None) -> tuple[Path, Path | None]:
-    """Return (vocals.wav, instrumental.wav|None) next to ``audio``.
-
-    Model files are fetched with SUG's mirror relay (same files audio-separator
-    expects); inference runs in ``scripts/ai/separate.py`` so the ONNX
-    execution provider follows the acceleration profile (CUDA / DirectML / CPU).
-    """
-    from . import accel, sugbridge
-
-    sugbridge.setup()
-    from strange_uta_game.backend.application.ai_timing import separation as sug_sep
-
-    audio = Path(audio)
-    target = audio.with_name(audio.stem + "_人声.wav")
-    if target.is_file() and target.stat().st_mtime >= audio.stat().st_mtime:
-        return target, _find_instrumental(audio)
-    cb = progress or (lambda p, m: None)
-    model_root = models_dir() / "separation"
-    model_root.mkdir(parents=True, exist_ok=True)
-    cb(0.02, "检查分离模型")
-    try:
-        sug_sep.ensure_separation_model(model_root)
-        sug_sep._download_missing_model_files(model_root, proxy=os.environ.get("HTTPS_PROXY", ""))
-    except Exception:
-        pass  # audio-separator downloads by itself as a fallback
-    provider = accel.profile().get("onnx", "cpu")
-    try:
-        return _run_separator(audio, model_root, provider, cb)
-    except RuntimeError:
-        if provider == "cpu":
-            raise
-        cb(0.05, f"{provider} 分离失败，改用 CPU 重试")
-        return _run_separator(audio, model_root, "cpu", cb)
+SEPARATORS = {
+    "speed": ("HQ4", "nomadkaraoke/public_uvr_models", "f47f33a33c05035e6829432e3063c2e37a99263f",
+              "UVR-MDX-NET-Inst_HQ_4.onnx", "3c4b5b9b05090fdf238f38ba5046813982d50e2a652e9cb3324ea79720c3c9c8"),
+    "quality": ("Deux", "becruily/mel-band-roformer-deux", "40817a605358ef4ddd99eb49aa6578f35f94080c",
+                "becruily_deux.ckpt", "10255c02295bf3e3865d4ee50ff752d7b19b124ed5fd93b147babc4333eda3aa"),
+}
 
 
-def _run_separator(audio: Path, model_root: Path, provider: str, cb) -> tuple[Path, Path | None]:
+def _auto_separation() -> str:
+    """Conservative headroom for a batch of one. The weights alone are not a RAM estimate."""
+    import psutil
     from . import accel
 
-    cmd = [str(ai_python()), str(SCRIPTS_DIR / "ai" / "separate.py"), str(audio), str(audio.parent),
-           str(model_root), "--provider", provider]
-    dml_device = accel.profile().get("dml_device")
-    if provider == "dml" and dml_device:
-        cmd += ["--dml-device", str(dml_device)]
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    ram = psutil.virtual_memory().available / (1024 ** 3)
+    prof = accel.profile()
+    gpu = str(prof.get("deux_device") or "cpu").split(":")[0] in ("xpu", "cuda")
+    interpreter = prof.get("deux_python") or ai_python()
+    if gpu and Path(interpreter).is_file() and ram >= 4:
+        return "quality"
+    return "quality" if ram >= 6 and (os.cpu_count() or 1) >= 8 else "speed"
+
+
+def separation_profile(st: dict) -> str:
+    choice = st.get("options", {}).get("separation", "auto")
+    if choice == "auto":
+        return _auto_separation()
+    if choice not in SEPARATORS:
+        raise ValueError("分离档位应为 auto、speed 或 quality")
+    return choice
+
+
+def _weights(profile: str, cb) -> Path:
+    label, repo, revision, name, digest = SEPARATORS[profile]
+    root = models_dir() / "separation"
+    if profile == "quality":
+        root /= "mel-band-roformer-deux"
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / name
+    if not target.is_file():
+        cb(0.02, f"正在下载分离模型 {label}")
+        fetch = ("from huggingface_hub import hf_hub_download; import sys; "
+                 "hf_hub_download(sys.argv[1],sys.argv[2],revision=sys.argv[3],local_dir=sys.argv[4])")
+        subprocess.run([str(ai_python()), "-c", fetch, repo, name, revision, str(root)], check=True,
+                       env=dict(os.environ, HF_HUB_DISABLE_XET="1", HF_HUB_DOWNLOAD_TIMEOUT="90"),
+                       stdout=subprocess.DEVNULL, **hidden_subprocess_kwargs())
+    hasher = hashlib.sha256()
+    with target.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(block)
+    if hasher.hexdigest() != digest:
+        raise RuntimeError(f"分离模型 {target} 校验失败")
+    return target
+
+
+def separate_vocals(audio: Path, *, profile="auto", progress: Optional[ProgressCb] = None) -> tuple[Path, Path]:
+    """Publish a matched pair. Each input and model revision owns its own cache."""
+    from . import accel
+    audio = Path(audio)
+    if profile == "auto":
+        profile = _auto_separation()
+    label, _, rev, _, _ = SEPARATORS[profile]
+    key = f"{audio.name}.{label}-{rev[:8]}"
+    targets = [audio.with_name(f"{key}_{stem}.wav") for stem in ("人声", "伴奏")]
+    cb = progress or (lambda p, m: None)
+    if all(f.is_file() and f.stat().st_size > 44 and f.stat().st_mtime_ns >= audio.stat().st_mtime_ns for f in targets):
+        cb(1, f"复用 {label} 人声和伴奏")
+        return targets[0], targets[1]
+    weights = _weights(profile, cb)
+    prof = accel.profile()
+    device = prof["deux_device"] if profile == "quality" else prof["onnx"]
+    for provider in dict.fromkeys((device, "cpu")):
+        with tempfile.TemporaryDirectory(dir=audio.parent, prefix="km_sep_") as work:
+            if profile == "quality":
+                from .paths import ffmpeg_exe
+                python = prof.get("deux_python") if provider != "cpu" else None
+                cmd = [str(python or ai_python()), "-s", "-B", "-u", str(SCRIPTS_DIR / "ai" / "deux.py"),
+                       str(audio), work, str(weights), provider, ffmpeg_exe()]
+            else:
+                cmd = [str(ai_python()), "-u", str(SCRIPTS_DIR / "ai" / "separate.py"),
+                       str(audio), work, str(weights.parent), "--provider", provider]
+                if provider == "dml" and prof.get("dml_device"):
+                    cmd += ["--dml-device", str(prof["dml_device"])]
+            try:
+                result = _run_separator(cmd, cb)
+            except (OSError, RuntimeError) as exc:
+                if provider == "cpu":
+                    raise
+                cb(0.05, f"{label} 在 {provider} 上失败，改用 CPU 重试：{str(exc)[-160:]}")
+                continue
+            for src, dst in zip(result, targets):
+                os.replace(src, dst)
+            return targets[0], targets[1]
+
+
+def _run_separator(cmd, cb) -> tuple[Path, Path]:
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                             errors="replace", env=env, **hidden_subprocess_kwargs())
     tail: list[str] = []
@@ -110,13 +163,9 @@ def _run_separator(audio: Path, model_root: Path, provider: str, cb) -> tuple[Pa
     if proc.wait() != 0 or not result:
         raise RuntimeError("人声分离失败：\n" + "\n".join(tail))
     vocals, _, inst = result.partition("|")
-    return Path(vocals), (Path(inst) if inst else _find_instrumental(audio))
-
-
-def _find_instrumental(audio: Path) -> Path | None:
-    for cand in sorted(audio.parent.glob(audio.stem + "*Instrumental*.wav")):
-        return cand
-    return None
+    if not all(Path(f).is_file() and Path(f).stat().st_size > 44 for f in (vocals, inst)):
+        raise RuntimeError("分离模型没有生成完整的人声和伴奏")
+    return Path(vocals), Path(inst)
 
 
 # ------------------------------------------------------------------------ ASR

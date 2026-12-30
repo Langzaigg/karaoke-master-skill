@@ -3,7 +3,7 @@
 Usage: python separate.py INPUT OUT_DIR MODEL_DIR [--provider auto|cpu|cuda|dml]
 
 Same engine and model as StrangeUtaGame's separator (audio-separator +
-UVR-MDX-NET-Inst_HQ_3.onnx), but the ONNX execution provider is chosen here so
+UVR-MDX-NET-Inst_HQ_4.onnx), but the ONNX execution provider is chosen here so
 DirectML (AMD / Intel GPUs on Windows) works without torch_directml.
 Prints ``progress:<0-100>:<msg>`` lines and finally ``done:<vocals>|<instrumental>``.
 """
@@ -17,7 +17,7 @@ import re
 import shutil
 import sys
 
-MODEL = "UVR-MDX-NET-Inst_HQ_3.onnx"
+MODEL = "UVR-MDX-NET-Inst_HQ_4.onnx"
 
 
 class _Progress(logging.Handler):
@@ -44,7 +44,8 @@ def main() -> int:
     import onnxruntime as ort
     from audio_separator.separator import Separator
 
-    sep = Separator(model_file_dir=args.model_dir, output_dir=args.out_dir, output_format="WAV")
+    sep = Separator(model_file_dir=args.model_dir, output_dir=args.out_dir, output_format="WAV",
+                    chunk_duration=30, use_soundfile=True)
     avail = ort.get_available_providers()
     wanted = {"dml": "DmlExecutionProvider", "cuda": "CUDAExecutionProvider"}
     chosen = None

@@ -158,7 +158,7 @@ def visual_stamp(store: JobStore, st: dict) -> str:
             if path.is_file():
                 stat = path.stat()
                 files[str(path)] = [stat.st_size, stat.st_mtime_ns]
-    excluded = {"outputs", "output_dir", "hires"}
+    excluded = {"outputs", "output_dir", "hires", "cover", "separation"}
     payload = [REVISION, sug_stamp(store), {k: v for k,v in opts.items() if k not in excluded},
                st.get("song"), st.get("segment"), st.get("media", {}).get("source"), background, files]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
@@ -186,7 +186,14 @@ def default_sources(store: JobStore, st: dict) -> tuple[Path | None, list[Path]]
         on = store.abs(media["audio"])
     offs = [store.abs(p) for p in hires.get("offs", []) if store.abs(p).is_file()]
     if not offs and media.get("instrumental"):
-        offs = [store.abs(media["instrumental"])]
+        inst = store.abs(media["instrumental"])
+        opts = st.get("options") or {}
+        from .analysis import separation_profile
+        same_model = "separation" not in opts or media.get("instrumental_profile") == separation_profile(st)
+        source = media.get("instrumental_from") or media.get("vocals_from") or media.get("audio")
+        if (same_model and inst.is_file() and on and on.is_file() and source and store.abs(source) == on
+                and inst.stat().st_mtime_ns >= on.stat().st_mtime_ns):
+            offs = [inst]
     return on, offs
 
 
@@ -330,16 +337,21 @@ def resolve_tracks(store: JobStore, video: Path, *, on: str | None, offs: list[s
         aligned_offs = [store.abs(p) for p in hires["offs"] if store.abs(p).is_file()]
         if aligned_offs:
             notes.append("伴奏：阶段一登记的 Hi-Res 伴奏（已对齐）")
-    if on and not offs and separate_from_on:
+    auto_backing = not on and not offs and not def_offs and def_on and def_on.is_file()
+    if (on and not offs and separate_from_on) or auto_backing:
         # better 伴奏: separate the (aligned) lossless 原唱 instead of the video's lossy audio
         from . import analysis, media
 
         src = Path(on_path)
-        if work not in src.resolve().parents:
+        if not auto_backing and work not in src.resolve().parents:
             src = media.extract_audio(on_path, work / "on_source.wav",
                                       sample_rate=int(media.probe(on_path).get("sample_rate") or 48000))
-        say("从原唱分离伴奏")
-        _vocals, inst = analysis.separate_vocals(src)
+        profile = analysis.separation_profile(st)
+        say(f"从原唱分离伴奏（{analysis.SEPARATORS[profile][0]}）")
+        _vocals, inst = analysis.separate_vocals(src, profile=profile, progress=lambda _, msg: say(msg))
+        if auto_backing:
+            store.update(lambda s: s["media"].update(instrumental=store.rel(inst),
+                         instrumental_profile=profile, instrumental_from=store.rel(src)))
         if inst is not None:
             aligned_offs.append(inst)
             notes.append(f"伴奏：由提供的原唱分离生成（{inst.name}）")

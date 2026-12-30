@@ -80,12 +80,13 @@ python <skill>/scripts/km.py setup [--target user|project|<dir>]
 
 `KM accel` prints the GPUs, the DirectML adapter order (Windows), ffmpeg's compiled-in hardware
 encoders and what the active AI runtime can actually use (torch devices, ONNX Runtime providers,
-CTranslate2 CUDA). Four independent things can be accelerated:
+CTranslate2 CUDA). Configure acceleration independently for each stage.
 
 | stage | engine | knob (`KM accel --set key=value`) |
 |---|---|---|
 | forced alignment (biggest win) | PyTorch inside SUG's worker; any `torch.device` string is passed through | `align_device` (`cuda`, `xpu`, `mps`, `cuda:1` …) |
-| vocal separation | ONNX Runtime via audio-separator | `onnx` (`cuda` / `dml` / `auto`), `dml_device` (adapter index, `igpu`, `dgpu`) |
+| 速度档人声分离 | MDX-Net Inst HQ 4 via ONNX Runtime | `onnx` (`cpu` / `cuda` / `dml` / `auto`), `dml_device` |
+| 质量档人声分离 | Mel-Band RoFormer Deux via PyTorch | `deux_python`, `deux_device` (`cpu` / `xpu:0` / `cuda:0`) |
 | ASR | faster-whisper / CTranslate2 | `asr_device`, `asr_compute` |
 | MP4 encode | ffmpeg via the renderer | `encoder` (`nvenc`, `qsv`, `amf_qvbr`, `videotoolbox`, `auto`), `codec` (`h264` / `hevc`) |
 
@@ -154,9 +155,11 @@ Run these in this order; start the slow one first.
    vectorised with numpy: a 116 MB lossless file converts in ~3 s. Output goes next to the source
    as `<name>.flac` unless `--out` says otherwise; the command prints title / album / bitrate /
    duration so the right file can be matched to the job before registering it.
-1. **Analysis (background, 3–6 min on CPU):** `KM analyze <job>` — vocal separation (SUG's
-   UVR-MDX-NET-Inst_HQ_3 model, ONNX) + faster-whisper ASR on
-   the vocal stem of the timing audio. Progress shows on the page. ASR runs in `song.language`
+1. **分离与识别**。在后台运行 `KM analyze <job>`。自动选档优先用质量档 Deux，资源不足才用速度档 HQ 4。
+   需要指定时用 `--separation speed` 或 `--separation quality`，恢复自动用 `--separation auto`。
+   用户指定的伴奏优先。阶段一和阶段三均可选档，切换伴奏不必重新打轴。
+   详见[分离档位与设备](references/recipes.md#分离档位与设备)。使用 faster-whisper 识别分离出的人声。
+   Progress shows on the page. ASR runs in `song.language`
    (default `ja`): for an English song set it first — `KM set <job> --song @f` with
    `{"language": "en"}` — or re-run `analyze` (the separation is reused).
 2. **Identify the song** from the file name, `KM status <job>` → `media.tags`, and what the user
@@ -228,7 +231,7 @@ Run these in this order; start the slow one first.
    `weak` line numbers; tell the user which source you used.
    **Fewer colours, fewer mistakes:** one colour per lead singer, and parts sung together become
    one 「和声」 singer drawn in **拼色** — `{"name":"和声","color":"<blend>","colors":["#lead1","#lead2"]}`
-   in `song.singers` splits every glyph into horizontal bands of those colours (a singer named
+   in `song.singers` keeps the members' colours in each glyph (a singer named
    「A＆B」 after existing singers gets their bands automatically). Members who only sing backing
    chorus need no colour of their own; ask before showing more than ~4 colours. Backing lines that
    overlap the lead (e.g. "(ha～)") or whose position the source does not give stay excluded —
@@ -265,7 +268,13 @@ Run these in this order; start the slow one first.
    - Frame rate **24 / 25 / 30 / 50 / 60 / 120 fps** (`options.fps`), or `"source"` to follow the material's own frame rate; resolution, export kinds.
    Set it with `KM style <job> @patch.json` → `{"background": {...}}` (validates a video path and
    prepares the design stills) or let the user click in the page (`set_background` action).
-7. **Previews:** a job whose background is a design makes that design first (below) so previews have a background.
+7. **字幕选型与预览**。优先挑与歌曲气质、画面明暗和语言相配的字体模板及动态特效，尽量避开
+   `classic` 模板和普通淡入淡出。新建工程以「月光圆体」与「星光扫字」起步，按曲目比较其他组合。
+   保留用户明确选择的样式。详见[样式搭配与分唱检查](references/recipes.md#样式搭配与分唱检查)。
+   多人曲开启 `singer_tints`。正文与注音都用**待唱白字彩边，已唱彩字白边**，外加细深边。
+   从人物造型或演出服取色，控制饱和度，保留色相差异。独唱一色，合唱按固定顺序显示参与者各自的颜色，
+   色带之间柔和过渡。改旧工程时显式开启。
+   A job whose background is a design makes that design first (below) so previews have a background.
    Then `KM previews <job>` (~10–30 s): template, effect (8-frame sprites) and per-singer cards
    rendered by the real subtitle engine on the user's own media with the song's first lines.
 8. Post a summary with `KM say` (song identified, lyric source, N lines located / excluded and
@@ -703,6 +712,9 @@ loop and handle `prompt`s:
   可选后处理：每行一张 人声时频图 + 当前轴 的放大图，照图判读后 `edit` 修正）。
 - Look: `KM style <job> @patch.json` with `template`, `effect`, `overrides` (Style fields),
   `singer_styles {id: {color}}`, `ruby`, `title`, `background`, `resolution`, `fps` (24 / 25 / 30 / 50 / 60 / 120, or `"source"` = the material's own rate).
+  导出前用 `KM frame` 对照待唱、走字中和下一句，检查独唱、换人及实际出现的合唱组合。
+  抽查最长句、亮暗场和密集注音。粒子或光晕遮字时先收小尺寸、密度或半径，再换效果。
+  复核页用引擎字图和走字时钟模拟擦色与星光，动态特效的最终效果看引擎帧或实渲短片。
   English lyrics: `"ruby": false` and a Latin font in `overrides` — `font_family_latin`
   (`Segoe UI`, `Georgia` …; the templates' Japanese fonts are wide for Latin), `space_width_percent`
   ≈ 28, `font_size_px` 86–88 so a 34-letter line fits; check the longest line with `KM frame`.
@@ -710,6 +722,11 @@ loop and handle `prompt`s:
   `hires`). MP4 ≈ 1–1.5× song length on 8 CPU cores, at the chosen frame rate. `--clip 25` first
   renders a 25-second trial `<name> (preview).mp4` (and `(透明字幕 preview).mov` with `alpha`) —
   offer it before a long full render (the page has "试看 25 秒").
+- **封面**。正式视频导出自动附一张 1920×1080 的 `(封面).jpg`。优先从正片选无 KTV 字幕的清晰近景，
+  多人曲尽量让演唱者同框、脸够大且无遮挡。只放歌名或极少的必要文字，避开人脸和手部动作。
+  标题和人脸留在中央 4:3 安全区，需要独立推荐位封面时设置 `cover.export_4_3` 为 `true`。
+  自动取帧只按清晰度和构图粗选，须亲自看缩略图。可指定时间、裁切或使用自备封面图。
+  `KM export <job> --kinds cover` 单独重出，详见[封面选帧](references/recipes.md#封面选帧)。
 - On the page the export card is the same thing: **tick the kinds → 「⬇ 一键导出」** (the ticked set
   is saved to `options.outputs` and restored next time), and 「导出到」 picks the folder (「浏览…」
   drills through folders in-page — no OS dialog — 「默认」 = `<job>/export`; saved to
@@ -737,8 +754,9 @@ furigana spacing automatically, so the popping glyph never runs into the reading
 Always confirm what you changed with `say` (e.g. "已将第 12 行整体提前 0.2 秒"). Prompt patterns,
 Style fields and edit-op schemas: [references/recipes.md](references/recipes.md).
 
+成品文件名以歌名开头，歌手在后。视频、封面、独立字幕和工程统一使用同一个主文件名，让列表截断时也能看清歌名。
 Outputs land in the output folder (`--out` / `options.output_dir` / the page's 「导出到」) or
-`<job>/export/`: `<artist> - <title>.sug` (open in Lin-K Lyrics / SUG for manual
+`<job>/export/`: `<title> - <artist>.sug` (open in Lin-K Lyrics / SUG for manual
 fine timing), `.yurika` (Lin-K Lyrics step-5 subtitle project; media paths are absolute), `.lrc`
 (word-level), `.mp4` (1080p60 H.264 by default, title card at the start; hardware encoder from the
 `encoder` setting, falls back to libx264).
@@ -779,7 +797,7 @@ with the skill venv and loads the exported project.
 | `wait JOB [--timeout S] [--peek]` | block until the user acts; prints actions JSON |
 | `say JOB TEXT` | agent message in the page |
 | `set JOB [--song @f] [--segment a,b] [--options @f] [--stage N] [--status T] [--await-user]` | write state |
-| `analyze JOB [--skip-asr] [--asr-model M]` | separation + ASR |
+| `analyze JOB [--separation auto\|speed\|quality] [--skip-asr] [--asr-model M]` | separation + ASR |
 | `lyrics-search JOB --query Q [--utaten-query Q]` · `lyrics-use JOB ID\|file [--ruby-from ID] [--split-long N]` | lyrics (a `.lrc` file → candidate `user-lrc`; `has_verbatim` = word-level) |
 | `lines JOB [--list] [--split N:pos] [--merge N] [--dup N] [--delete N] [--include R] [--exclude R] [--singer R=id] [--ruby N:a-b=かな] [--reannotate] [--fix-char N:pos=X] [--split-long N]` | stage-1 line ops; `--list` 显示内联注音 `{漢字||かんじ}`（打轴前逐行核对读音） |
 | `match JOB [--apply] [--ref ID]` | locate lines via ASR + synced reference |
@@ -795,7 +813,7 @@ with the skill venv and loads the exported project.
 | `singers JOB --from FILE\|URL [--map KEY=歌手 …] [--ignore-unmapped] [--dry-run]` | 歌割り from a subtitle file / part-distribution source (ASS, LRC, TXT, colour-coded HTML, JSON runs) |
 | `edit JOB @ops.json` · `style JOB @patch.json` · `frame JOB T` | review |
 | `wavecheck JOB [--lines R] [--pad S] [--audio F] [--out DIR] [--hop S]` | per-line vocal spectrogram + current-axis strips for by-eye timing refinement (optional post-timing pass) |
-| `export JOB [--kinds sug,yurika,lrc,mp4,alpha,onoff,mv,hires] [--clip N] [--cast-delay MS]` | output (default `sug,yurika,mp4,onoff`; 投屏延迟 default +200 ms；成品母版落后于时间轴时 onoff / hires 会先自动重渲) |
+| `export JOB [--kinds sug,yurika,lrc,mp4,alpha,onoff,mv,hires,cover] [--clip N] [--cast-delay MS]` | output (default `sug,yurika,mp4,onoff`，正式视频附封面，投屏延迟 default +200 ms，成品母版落后于时间轴时 onoff / hires 会先自动重渲) |
 | `versions JOB [--video V] [--on F] [--off F …] [--no-align]` | on / off vocal versions |
 | `hires JOB [--on F] [--off F …] [--video V] [--no-align]` · `open-app JOB [--file yurika\|sug] [--exe EXE]` | optional extras |
 
@@ -803,7 +821,7 @@ with the skill venv and loads the exported project.
 
 - `KM studio JOB --catalog` 列出预设。阶段一「背景带、材质与字幕源」及阶段三「字幕样式与导唱」共用工程设置。
 - `KM studio JOB --band staff_scroll --no-dynamic-notes --effect feather --romaji`。五线谱的动态和两端静态音符各有开关。其他行背景带为 `plain_round / diagonal / stars / bubbles`。特效还可选 `snow / snow_solid / heart / flame / lightning / ripple / noise`。
-- `KM studio JOB --backend skia --material iridescent --filter chromatic --feather 12 --blend screen`。其他 Skia 材质与滤镜见目录。流速和尺寸用 `--material-speed`、`--material-scale`。阴影发光叠加用 `--decoration both --shadow-blur 4`。多人和声硬分色优先。核对当前时刻的引擎帧或实渲片段，后端、显卡与字体回退见工程日志。Qt 预设用 `--backend qt`，先清除依赖 Skia 的选项。
+- `KM studio JOB --backend skia --material iridescent --filter chromatic --feather 12 --blend screen`。其他 Skia 材质与滤镜见目录。流速和尺寸用 `--material-speed`、`--material-scale`。阴影发光叠加用 `--decoration both --shadow-blur 4`。分唱色优先，材质不能覆盖走字前后的角色色。核对当前时刻的引擎帧或实渲片段，后端、显卡与字体回退见工程日志。Qt 预设用 `--backend qt`，先清除依赖 Skia 的选项。
 - `KM studio JOB --countdown --bpm auto --bpm-scale 1 --lamp-count 4` 从歌曲估算 BPM，也可填数值。半速和倍速为 0.5、2。
 - `KM studio JOB --tpl FILE.tpl --layout builtin-2`。布局按工程保存，可 `--save-layout 名称` 后在另一工程 `--layout 名称`。选过的字体模板保存为样式快照。
 - `KM studio JOB --kra FILE.kra --kra-mode overlay --group split`。按源文件解析相对图片与注音。重叠声部按时间回退分轨，`--group single` 保留单轨。可在已有工程叠加 KRA，或选 `--kra-mode primary` 作为主渲染源。KRA 原文件及其引用资源须随工程保留。
@@ -823,7 +841,7 @@ with the skill venv and loads the exported project.
 - Page shows "等待 Agent" forever → you are not in `KM wait`; run it.
 - Tofu boxes in previews → Qt platform lacks fonts; on Windows the native platform is used, on
   headless Linux set `QT_QPA_FONTDIR`. `KM_QT_PLATFORM` overrides.
-- First `analyze` / `timing` downloads models (separation ~60 MB from GitHub, ASR ~0.8 GB and
+- First `analyze` / `timing` downloads models (separation ~59 MB or ~435 MB from Hugging Face, ASR ~0.8 GB and
   alignment ~1.2 GB from Hugging Face). Set `HF_ENDPOINT` for a mirror; proxies come from
   `HTTPS_PROXY`.
 - Port busy → the server picks the next free port and writes it to `<job>/live_preview/lock.json`.

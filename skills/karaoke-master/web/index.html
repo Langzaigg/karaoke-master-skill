@@ -161,6 +161,14 @@
               <div class="seg-ctl" id="out-fps"><button data-v="24">24 fps</button><button data-v="30">30 fps</button><button data-v="60" class="on">60 fps</button><button data-v="source" title="跟随素材帧率：输出帧率取源视频本身的帧率">跟随素材</button></div>
             </div>
             <div class="field">
+              <span>人声分离</span>
+              <div class="seg-ctl" id="out-separation">
+                <button data-v="auto" title="根据可用内存和设备选择，资源充足时用质量档">自动 · 优先质量</button>
+                <button data-v="speed" title="约 59 MB，适合低内存电脑和快速打轴">速度 · HQ 4</button>
+                <button data-v="quality" title="约 435 MB，首次分离可能需要较长时间">质量 · Deux</button>
+              </div>
+            </div>
+            <div class="field">
               <span>导出内容</span>
               <div class="checks" id="out-kinds">
                 <label><input type="checkbox" value="mp4" checked> 成品 MP4</label>
@@ -175,7 +183,7 @@
             </div>
             <div class="field hires-fields" id="s1-hires">
               <span title="登记后自动对齐到素材时间轴：阶段二用它分离人声并打轴，on / off vocal 与 Hi-Res 混流也用它">Hi-Res / 无损音源（可选，填本机路径）</span>
-              <input type="text" id="s1-hires-on" placeholder="原唱无损音频，如 D:\music\song.flac；留空 = 使用素材音频">
+              <input type="text" id="s1-hires-on" placeholder="原唱无损音频路径，留空使用素材音频">
               <input type="text" id="s1-hires-off" placeholder="伴奏无损音频，多条用 ; 分隔；留空 = 从原唱自动分离">
               <div class="hires-notes small" id="s1-hires-notes"></div>
             </div>
@@ -357,6 +365,15 @@
                   <button class="btn ghost sm" id="s3-out-dir-default" title="改回工程内的 export 文件夹">默认</button>
                   <label class="cast-label muted small" title="投屏延迟：画面比声音提前的毫秒数，导出时生效">投屏延迟
                     <input type="number" id="s3-cast" class="cast-in" step="50"> ms</label>
+                </div>
+                <div class="outdir-row" id="s3-separation-row">
+                  <label for="s3-separation" class="muted small">自动分离伴奏</label>
+                  <select id="s3-separation">
+                    <option value="auto">自动 · 优先质量</option>
+                    <option value="speed">速度 · HQ 4（59 MB）</option>
+                    <option value="quality">质量 · Deux（435 MB）</option>
+                  </select>
+                  <span class="muted small">首次使用需下载模型。指定伴奏优先，切换档位保留字幕时间轴。</span>
                 </div>
                 <div class="dirpick" id="s3-dirpick" hidden>
                   <div class="dp-head">

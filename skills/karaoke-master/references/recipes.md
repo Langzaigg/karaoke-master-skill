@@ -111,6 +111,30 @@ del project.sentences[ib]
 `build_project` 出来的字符数必须正好等于「A 的字数 + 1 + B 的字数」（A 尾部 / B 头部的空白先
 剥掉，再把两段的首字逐字比对一遍）——对不上就说明文本被规范化过，直接报错退出，别硬写。
 
+## 分离档位与设备
+
+`analyze`、`timing` 和 `export` 均接受 `--separation auto|quality|speed`。新工程默认自动优先质量，手动选择写入工程。
+
+| 档位 | 模型 | 适用情况 |
+|---|---|---|
+| 质量 `quality` | [Mel-Band RoFormer Deux](https://huggingface.co/becruily/mel-band-roformer-deux)，约 435 MB | 人声和伴奏分别输出。44.1 kHz、双声道、每段 573300 采样、50% 重叠。使用模型直接输出的伴奏。 |
+| 速度 `speed` | [UVR-MDX-NET Inst HQ 4](https://huggingface.co/nomadkaraoke/public_uvr_models/blob/main/UVR-MDX-NET-Inst_HQ_4.onnx)，约 59 MB | ONNX，按 30 秒分段，适合低内存电脑或用户指定快速处理。 |
+
+自动选择按可用内存和配置估算。已配置 XPU 或 CUDA、解释器存在且系统可用内存至少 4 GiB 时优先用 Deux。
+CPU 至少 8 个逻辑处理器且可用内存至少 6 GiB 时也选 Deux。其余情况走 HQ 4。
+这些值是选档规则，实际内存需求随音频长度和推理后端变化。用户提供的伴奏优先。
+
+质量档默认复用 AI 运行环境。需要独立加速环境时，选择已安装兼容 PyTorch 和 NumPy 的解释器，
+按其实际可用设备设置 `KM accel --quick --set "deux_python=<Python 解释器路径>" --set "deux_device=<设备标识>"`。
+也可以用环境变量 `KM_DEUX_PYTHON` 和 `KM_DEUX_DEVICE` 临时指定。仅质量档读取这两项，
+频谱变换留在 CPU，网络由指定设备推理。设备加载失败会回退到同一模型的 CPU 推理。
+恢复原设置用 `KM accel --quick --set deux_python=default --set deux_device=default`。
+质量档权重遵循作者的 [CC BY-NC 4.0 许可](https://huggingface.co/becruily/mel-band-roformer-deux)。音频在本地处理。
+
+换伴奏时可直接用 `KM export <job> --kinds onoff --separation quality`。只换档位不会使画面过期。
+现场版需保留原有欢迎词、应援和无词段的混音，换模型后复用原来的切点和渐变。4K 双音轨版单独换第二音轨，保留原画、
+原声、字幕和字体。片头已有下方署名时可用 `{"studio":{"intro_top_until":10},"title":false}` 将片头歌词页移到上方。
+
 ## Style patch (`KM style <job> @patch.json`)
 
 ```json
@@ -123,12 +147,60 @@ del project.sentences[ib]
 `style` merges `overrides` / `singer_styles`, rewrites the page's overlay style and keeps the job's
 other options. Re-run `KM previews <job>` only when the user wants to compare galleries again.
 
-Templates (`template`): `classic` 经典卡拉OK · `tactic` TACTIC 蓝白发光 · `sakura` 樱色偶像 ·
+Templates (`template`): `moonlight` 月光圆体 · `classic` 经典卡拉OK · `tactic` TACTIC 蓝白发光 · `sakura` 樱色偶像 ·
 `neon` 霓虹夜 · `mincho` 明朝·抒情 · `anime_op` 动画 OP 风 · `minimal` 简洁白.
 
-Effects (`effect`): `classic` 淡入淡出 · `utopia` 柔光擦色 · `char_fade` 逐字浮现 · `glow` 辉光 ·
+Effects (`effect`): `starlight` 星光扫字 · `classic` 淡入淡出 · `utopia` 柔光擦色 · `char_fade` 逐字浮现 · `glow` 辉光 ·
 `sparkle` 星光闪烁 · `petal` 花瓣飘落 · `scanline` 扫描光 · `zoom_pulse` 跳动放大 · `notes` 音符飘出 ·
 `wave` 波浪 + 粒子消散.
+
+### 样式搭配与分唱检查
+
+新工程和未指定风格的改版优先试带特效的组合。根据现场的亮暗、镜头速度与字形密度选择。保留已确认的分唱和时间点。
+
+| 画面 | 可先比较的模板与效果 | 检查重点 |
+|---|---|---|
+| 明亮舞台、多人演唱 | `moonlight` 配 `starlight` 或 `sparkle` | 深色外边在白背景上清楚，星点避开注音 |
+| 抒情、叙事 | `mincho` 配 `feather` 或 `utopia` | 细笔画、放大时的注音间距 |
+| 电子、快切 | `neon` 配 `scanline` 或 `tactic` 配 `wave` | 发光与相邻字分开，快速换句时仍看得清 |
+
+在旧工程启用分唱预告的示例补丁如下。写入 JSON 文件后用 `KM style <job> @patch.json` 应用。
+
+```json
+{"template":"moonlight","effect":"starlight","singer_tints":true,
+ "overrides":{"font_size_px":88,"ruby_font_size_px":38,"ruby_gap_px":6,
+              "stroke_width_px":10,"stroke2_width_px":4,"ruby_stroke_width_px":5,
+              "ruby_stroke2_width_px":2,"shadow_offset_x":1,"shadow_offset_y":2}}
+```
+
+新建工程会保存 `singer_tints: true`，更换模板仍生效。`--like` 沿用源工程设置。显式设为 `false` 可恢复模板自身的待唱色。
+在 `song.singers` 里按固定顺序排列主唱，用「A＆B」「A＆C」「A＆B＆C」自动跟随各自的颜色。
+通用名「和声」用 `colors` 指定色带。正文和振假名待唱用白色填充、角色色描边，唱到后交换填充与描边。
+用细深色外边隔开亮背景。选用角色服装或饰品的颜色并适当降低饱和度，避免把多人混成单一平均色。
+把相近色排在一起，例如珊瑚粉 `#C56369`、藤紫 `#7461AE`、海青 `#277F84`。二重唱只保留参与者的色带。
+
+用 `KM previews <job> --only singers` 核对每个组合，再用 `KM frame <job> <秒>` 对照亮暗场、独唱转合唱、同一行走字前后。
+用 `fx_particle_count` 和 `fx_particle_size_em` 调节星点，用 `scanline_width_px` 调节扫光宽度。若另交 ASS，检查 `\2c` 待唱白字、`\3c` 分唱描边和 `\1c` 已唱色。白边应随擦色推进，行首色点只作辅助。
+
+### 封面选帧
+
+正式视频导出附带封面，原唱与伴奏共用一张。试看、区间导出和仅导出字幕工程时跳过。
+优先选人物清晰的近景，检查多人是否同框。自动选帧只评估对比度与细节，需复核脸部和动作。
+选帧参数写入 JSON 文件，执行 `KM set <job> --options @cover.json` 后运行
+`KM export <job> --kinds cover`。单改封面不会使视频母版过期。
+
+```json
+{"cover":{"time":30,"title":"歌名","align":"center","zoom":1.2,"x":0.5,"y":0.18,"export_4_3":true}}
+```
+
+`time` 是项目画面秒数，省略时自动抽选。标题默认取歌名，可缩短，位置选 `left / center / right`。
+`zoom` 从 1 开始，放大后用 0 到 1 的 `x`、`y` 调整裁切，0 靠左或靠上，1 靠右或靠下。
+有现成构图或另行生成的原图时，设 `cover.image` 为文件路径。已经配字的图设置 `title` 为空字符串。
+标题排在 16:9 画面的中央 4:3 安全区内。选帧时把人脸与关键动作也放在这个区域。
+`export_4_3` 开启时另存 1440×1080 的居中裁切版，两份图共用一次取帧与排字。
+只允许上传一张图时使用 16:9 版。用户明确不要封面时用 `{"cover":false}`。
+
+### Style overrides
 
 Useful `overrides` (any `krok_helper.subtitle_render.domain.models.Style` field is accepted; values
 are at 1080p and rescaled to the output height):

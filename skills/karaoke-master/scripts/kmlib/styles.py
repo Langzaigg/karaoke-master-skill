@@ -15,6 +15,8 @@ from typing import Any
 
 FONT_FALLBACK = ["UD デジタル 教科書体 N-B", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", "Noto Sans JP", "MS Gothic"]
 
+NEW_PROJECT_STYLE = {"template": "moonlight", "effect": "starlight", "singer_tints": True}
+
 TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "classic",
@@ -25,7 +27,17 @@ TEMPLATES: list[dict[str, Any]] = [
         "before": {"text": "#FFFFFF", "stroke": "#14204A", "stroke2": "#FFFFFF", "shadow": "#000000"},
         "after": {"text": "#2F6BFF", "stroke": "#FFFFFF", "stroke2": "#14204A", "shadow": "#000000"},
         "stroke": 12, "stroke2": 4, "stroke2_on": True, "decoration": "shadow", "shadow_offset": 4,
-        "recommended": True,
+    },
+    {
+        "id": "moonlight",
+        "name": "月光圆体",
+        "desc": "白字彩边随演唱翻转为彩字白边，合唱按角色柔和拼色",
+        "fonts": ["FOT-Seurat ProN B", "FOT-Seurat Pro B", "FOT-UDMarugo_Large Pr6N B", "Meiryo"],
+        "weight": 400, "size": 88, "spacing": 3,
+        "before": {"text": "#FFFFFF", "stroke": "#7666A7", "stroke2": "#28243F", "shadow": "#18162C"},
+        "after": {"text": ["#8875B4", "#625893"], "stroke": "#FFFFFF", "stroke2": "#28243F", "shadow": "#18162C"},
+        "stroke": 10, "stroke2": 4, "stroke2_on": True, "decoration": "shadow", "shadow_offset": 2,
+        "singer_tints": True, "recommended": True,
     },
     {
         "id": "tactic",
@@ -91,7 +103,13 @@ TEMPLATES: list[dict[str, Any]] = [
 
 EFFECTS: list[dict[str, Any]] = [
     {"id": "classic", "name": "经典淡入淡出", "desc": "整行淡入，逐字擦色，唱完淡出",
-     "fields": {"entry_anim": "fade", "exit_anim": "fade", "karaoke_anim": "none", "sing_fx": "none"}, "recommended": True},
+     "fields": {"entry_anim": "fade", "exit_anim": "fade", "karaoke_anim": "none", "sing_fx": "none"}},
+    {"id": "starlight", "name": "星光扫字", "desc": "一束细光沿笔画扫过，金白星点随走字飘起",
+     "fields": {"entry_anim": "fade", "exit_anim": "fade", "karaoke_anim": "none", "sing_fx": "twinkle",
+                "scanline_enabled": True, "scanline_width_px": 13, "scanline_glow_px": 6,
+                "scanline_color": "#FFFDE9", "fx_particle_count": 8, "fx_particle_size_em": 0.30,
+                "fx_particle_color_mode": "color", "fx_particle_color": "#FFEB97",
+                "fx_particle_color2": "#FFFFFF"}, "recommended": True},
     {"id": "utopia", "name": "Utopia 柔光擦色", "desc": "N3 Utopia：擦色边缘带柔光过渡",
      "fields": {"entry_anim": "fade", "exit_anim": "fade", "karaoke_anim": "utopia", "sing_fx": "none"}},
     {"id": "char_fade", "name": "逐字浮现", "desc": "文字逐个渐显入场，逐个渐隐退场",
@@ -122,8 +140,9 @@ EFFECTS.append({"id": "noise", "name": "噪点溶解", "desc": "颗粒与竖纹�
                 "fields": {"entry_anim": "noise", "exit_anim": "noise", "sing_fx": "none"}})
 
 
-def template(tid: str | None) -> dict:
-    return next((t for t in TEMPLATES if t["id"] == tid), TEMPLATES[0])
+def template(tid: str | None, *, singer_tints: bool | None = None) -> dict:
+    tpl = next((t for t in TEMPLATES if t["id"] == tid), TEMPLATES[0])
+    return tpl if singer_tints is None else {**tpl, "singer_tints": singer_tints}
 
 
 def effect(eid: str | None) -> dict:
@@ -155,6 +174,9 @@ def resolve_font(candidates: list[str]) -> str:
 def _fill(value):
     from krok_helper.subtitle_render.domain.paint import PaintFill
 
+    if isinstance(value, dict) and value.get("gradient"):
+        stops = value["gradient"]
+        return replace(_fill([stops[0][1], stops[-1][1]]), gradient_stops=stops)
     if isinstance(value, dict) and value.get("split"):  # 拼色: hard-edged bands, top to bottom
         cols = list(value["split"])
         n = len(cols)
@@ -272,18 +294,39 @@ def blend(colors: list[str]) -> str:
     return _hex(tuple(sum(c[i] for c in rgb) / len(rgb) for i in range(3)))
 
 
+def _singer_stops(colors: list[str]) -> list[tuple[float, str]]:
+    """Keep a plateau for each member, with a short blend at the boundaries."""
+    palette = []
+    for color in colors:
+        hue, light, sat = colorsys.rgb_to_hls(*_rgb(color))
+        # Keep light and neon colours legible against the white half of the pair.
+        palette.append(_hex(colorsys.hls_to_rgb(hue, min(0.58, light), min(0.58, sat))))
+    if len(palette) == 1:
+        return [(0, shade(palette[0], 0.035)), (100, shade(palette[0], -0.035))]
+    half = min(16.0, 40.0 / len(palette))
+    stops = [(0, palette[0])]
+    for i, color in enumerate(palette[1:], 1):
+        edge = 100 * i / len(palette)
+        stops.extend([(round(edge - half, 3), palette[i - 1]), (round(edge + half, 3), color)])
+    return [*stops, (100, palette[-1])]
+
+
 def singer_scheme(tpl: dict, color: str, bands: list[str] | None = None):
-    """Role scheme for one singer: template appearance with the singer's
-    color as the sung (after) fill; with ``bands`` the sung fill is 拼色 (one band per colour)."""
+    """Tint both states by role in new projects. Legacy presets keep their original waiting fill."""
     from krok_helper.subtitle_render.domain.models import SubtitleStyleScheme
 
     after = dict(tpl["after"])
-    after["text"] = [shade(color, 0.12), shade(color, -0.08, 1.1)]
-    if bands:
+    before = dict(tpl["before"])
+    if tpl.get("singer_tints"):
+        paint = {"gradient": _singer_stops(bands or [color])}
+        before.update(text="#FFFFFF", stroke=paint)
+        after.update(text=paint, stroke="#FFFFFF")
+    elif bands:
         after["text"] = {"split": [shade(c, 0.06) for c in bands]}
+    else:
+        after["text"] = [shade(color, 0.12), shade(color, -0.08, 1.1)]
     if tpl.get("decoration") == "glow":
         after["shadow"] = color
-    before = dict(tpl["before"])
     return SubtitleStyleScheme(karaoke_colors=karaoke_colors(before, after), fill_color=color)
 
 
@@ -314,6 +357,17 @@ def web_style(tpl: dict, eff: dict, singers: list[dict], overrides: dict | None,
     def last(v):
         return v if isinstance(v, str) else v[-1]
 
+    def singer_preview(s):
+        color = s["color"]
+        bands = s.get("bands") or []
+        data = {"name": s["name"], "color": color, "top": shade(color, 0.12),
+                "bottom": shade(color, -0.08, 1.1), "bands": [shade(c, 0.06) for c in bands]}
+        if tpl.get("singer_tints"):
+            stops = _singer_stops(bands or [color])
+            data.update(bands=bands, strokeStops=stops, afterStops=stops,
+                        top=stops[0][1], bottom=stops[-1][1])
+        return data
+
     o = overrides or {}
     return {
         "font": font,
@@ -331,8 +385,5 @@ def web_style(tpl: dict, eff: dict, singers: list[dict], overrides: dict | None,
         "shadow": tpl.get("shadow_offset", 0) if tpl.get("decoration") != "glow" else 0,
         "entry": eff["fields"].get("entry_anim"),
         "exit": eff["fields"].get("exit_anim"),
-        "singers": {s["id"]: {"name": s["name"], "color": s["color"],
-                              "top": shade(s["color"], 0.12), "bottom": shade(s["color"], -0.08, 1.1),
-                              "bands": [shade(c, 0.06) for c in s.get("bands") or []]}
-                    for s in singers},
+        "singers": {s["id"]: singer_preview(s) for s in singers},
     }

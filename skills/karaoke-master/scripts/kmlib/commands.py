@@ -126,12 +126,16 @@ def cmd_new(args) -> int:
     if args.like:
         _adopt_project(store, Path(args.like))
     else:
+        from .styles import NEW_PROJECT_STYLE
+
+        store.update(lambda s: s["options"].update(NEW_PROJECT_STYLE, separation="auto"))
         store.set_status("素材已就绪，等待 Agent 分析", "working")
     _p({"job_dir": str(job_dir), "project": job_dir.name, "type": inputs["type"]})
     return 0
 
 
-_ADOPT_MEDIA = ("vocals", "vocals_from", "instrumental", "vocals_peaks", "activity", "timing_audio", "hires")
+_ADOPT_MEDIA = ("vocals", "vocals_from", "vocals_profile", "instrumental", "instrumental_from",
+                "instrumental_profile", "vocals_peaks", "activity", "timing_audio", "hires")
 
 
 def _adopt_project(store: JobStore, other_dir: Path) -> None:
@@ -261,15 +265,27 @@ def cmd_set(args) -> int:
 
 
 # ==================================================================== analyze
+def _set_separation(store, choice):
+    if choice is None:
+        return
+    from .analysis import SEPARATORS
+    if choice != "auto" and choice not in SEPARATORS:
+        raise ValueError("分离档位应为 auto、speed 或 quality")
+    store.update(lambda s: s["options"].update(separation=choice))
+    store.log("分离档位：自动优先质量" if choice == "auto" else f"分离档位：{choice}（{SEPARATORS[choice][0]}）")
+
+
 def cmd_analyze(args) -> int:
     from . import analysis, media
 
     store = JobStore(args.job)
+    _set_separation(store, getattr(args, "separation", None))
     st = store.load()
+    profile = analysis.separation_profile(st)
     if not st["media"].get("audio"):
         raise SystemExit("任务没有音频素材（纯歌名任务请先提供音频/视频）")
     audio = analysis.timing_audio(store, st)
-    store.set_status("正在分离人声（首次运行需下载分离模型）", "working")
+    store.set_status(f"正在分离人声（{analysis.SEPARATORS[profile][0]}，首次运行需下载模型）", "working")
     store.step("separate", state="running", progress=0.0, detail="准备分离模型")
     t0 = time.time()
 
@@ -277,7 +293,7 @@ def cmd_analyze(args) -> int:
         store.step("separate", progress=p, detail=msg)
 
     try:
-        vocals, inst = analysis.separate_vocals(audio, progress=sep_cb)
+        vocals, inst = analysis.separate_vocals(audio, profile=profile, progress=sep_cb)
     except Exception as exc:
         store.step("separate", state="error", error=str(exc))
         store.set_status(f"人声分离失败：{exc}", "error")
@@ -287,16 +303,16 @@ def cmd_analyze(args) -> int:
     write_json(store.path("media", "vocals_peaks.json"), media.peaks(vocals))
 
     def upd(st: dict) -> None:
-        st["media"]["vocals"] = store.rel(vocals)
-        st["media"]["vocals_from"] = store.rel(audio)
-        if inst:
-            st["media"]["instrumental"] = store.rel(inst)
+        st["media"].update(vocals=store.rel(vocals), vocals_from=store.rel(audio), vocals_profile=profile,
+                           instrumental=store.rel(inst), instrumental_from=store.rel(audio), instrumental_profile=profile)
         st["media"]["vocals_peaks"] = "media/vocals_peaks.json"
         st["media"]["activity"] = activity
 
     store.update(upd)
     store.log(f"人声分离完成，检测到 {len(activity)} 段人声活动")
     if args.skip_asr:
+        store.set_status(f"分离完成（{analysis.SEPARATORS[profile][0]}）", "done")
+        _p({"separation": profile, "vocals": str(vocals), "instrumental": str(inst)})
         return 0
     store.set_status("正在识别演唱内容（用于确认视频中唱了哪些歌词）", "working")
     out = store.path("analysis", "asr.json")
@@ -787,7 +803,9 @@ def cmd_timing(args) -> int:
     from .paths import ffmpeg_exe
 
     store = JobStore(args.job)
+    _set_separation(store, getattr(args, "separation", None))
     st = store.load()
+    profile = analysis.separation_profile(st)
     store.reset_steps()
     store.set_status("开始自动打轴", "working", stage=2)
     try:
@@ -800,21 +818,27 @@ def cmd_timing(args) -> int:
         # 2 separate -----------------------------------------------------
         t_audio = analysis.timing_audio(store, st)
         same_source = st["media"].get("vocals_from", st["media"].get("audio")) == store.rel(t_audio)
-        if st["media"].get("vocals") and store.abs(st["media"]["vocals"]).is_file() and same_source:
+        same_model = st["media"].get("vocals_profile") == profile or "separation" not in st["options"]
+        cached = store.abs(st["media"]["vocals"]) if st["media"].get("vocals") else None
+        if (cached and cached.is_file() and same_source and same_model
+                and cached.stat().st_mtime_ns >= t_audio.stat().st_mtime_ns):
             store.step("separate", state="done", detail="复用阶段一的分离结果")
             vocals = store.abs(st["media"]["vocals"])
         else:
             hires_note = "（Hi-Res 音源）" if (st["media"].get("hires") or {}).get("on") else ""
             store.step("separate", state="running", detail="分离人声" + hires_note)
-            vocals, inst = analysis.separate_vocals(t_audio,
+            vocals, inst = analysis.separate_vocals(t_audio, profile=profile,
                                                     progress=lambda p, m: store.step("separate", progress=p, detail=m))
+            activity = media.activity_regions(vocals)
+            write_json(store.path("media", "vocals_peaks.json"), media.peaks(vocals))
 
             def upd_vocals(s: dict) -> None:
-                s["media"].update(vocals=store.rel(vocals), vocals_from=store.rel(t_audio))
-                if inst:
-                    s["media"]["instrumental"] = store.rel(inst)
+                s["media"].update(vocals=store.rel(vocals), vocals_from=store.rel(t_audio), vocals_profile=profile,
+                                  instrumental=store.rel(inst), instrumental_from=store.rel(t_audio),
+                                  instrumental_profile=profile, activity=activity, vocals_peaks="media/vocals_peaks.json")
 
             store.update(upd_vocals)
+            st = store.load()
             store.step("separate", state="done", detail="已用" + (hires_note.strip("（）") or "素材音频") + "重新分离")
         # 3 pronounce ----------------------------------------------------
         store.step("pronounce", state="running", detail="构建 SUG 工程并补全注音")
@@ -1631,6 +1655,7 @@ def cmd_export(args) -> int:
     from . import render
 
     store = JobStore(args.job)
+    _set_separation(store, getattr(args, "separation", None))
     if args.cast_delay is not None:  # persisted: on / off vocal and Hi-Res redone later use it too
         store.update(lambda s: s.setdefault("options", {}).update(cast_delay_ms=int(args.cast_delay)))
         store.log(f"投屏延迟设为 {int(args.cast_delay):+d} ms（画面比声音提前）")
@@ -2469,6 +2494,7 @@ def cmd_ui_action(args) -> int:
             from . import render
 
             kinds = payload.get("kinds") or ["sug", "yurika", "mp4"]
+            _set_separation(store, payload.get("separation"))
             if payload.get("hires"):
                 store.update(lambda st: st.setdefault("options", {}).update(hires=payload["hires"]))
             if payload.get("remember"):  # 下次打开页面沿用这次的勾选（与阶段一口径相同）

@@ -10,6 +10,7 @@ and can be overridden per run with environment variables:
 | key | env | used by | values |
 |---|---|---|---|
 | ``ai_python`` | ``KM_AI_PYTHON`` | every AI subprocess | interpreter of the AI runtime to use |
+| ``deux_python`` / ``deux_device`` | ``KM_DEUX_PYTHON`` / ``KM_DEUX_DEVICE`` | quality separation only | PyTorch interpreter and cpu / xpu:0 / cuda:0 |
 | ``align_device`` | ``KM_DEVICE`` | SUG forced-alignment worker | any ``torch.device`` string: cpu, cuda, xpu, xpu:1, mps … |
 | ``onnx`` | ``KM_ONNX`` | vocal separation (ONNX) | cpu, cuda, dml (DirectML), auto |
 | ``dml_device`` | ``KM_DML_DEVICE`` | separation on DirectML | DXGI index, ``igpu`` / ``dgpu`` |
@@ -33,10 +34,11 @@ from pathlib import Path
 
 DEFAULTS = {"ai_python": None, "align_device": "cpu", "onnx": "auto", "dml_device": None,
             "asr_device": "cpu", "asr_compute": "int8", "encoder": "cpu", "codec": "h264",
-            "align_jobs": None, "render_workers": None}
+            "align_jobs": None, "render_workers": None, "deux_python": None, "deux_device": "cpu"}
 ENV = {"ai_python": "KM_AI_PYTHON", "align_device": "KM_DEVICE", "onnx": "KM_ONNX", "dml_device": "KM_DML_DEVICE",
        "asr_device": "KM_ASR_DEVICE", "asr_compute": "KM_ASR_COMPUTE", "encoder": "KM_ENCODER", "codec": "KM_CODEC",
-       "align_jobs": "KM_ALIGN_JOBS", "render_workers": "KM_RENDER_WORKERS"}
+       "align_jobs": "KM_ALIGN_JOBS", "render_workers": "KM_RENDER_WORKERS",
+       "deux_python": "KM_DEUX_PYTHON", "deux_device": "KM_DEUX_DEVICE"}
 
 
 # ------------------------------------------------------------------ hardware
