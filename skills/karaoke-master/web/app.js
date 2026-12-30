@@ -19,13 +19,17 @@ const el = (tag, attrs = {}, ...kids) => {
   return n;
 };
 const fileUrl = (rel) => (rel ? "/files/" + rel.split("?")[0].split("/").map(encodeURIComponent).join("/") + (rel.includes("?") ? "?" + rel.split("?")[1] : "") : "");
-// 输出帧率：24 / 30 / 60，或 "source" 跟随素材帧率
+// 固定帧率，或 "source" 跟随素材帧率
 const fpsChoice = (v) => {
   const s = String(v === null || v === undefined ? "" : v).trim();
   if (s === "source" || s === "跟随素材") return "source";
-  return [24, 30, 60].includes(+s) ? +s : 60;
+  return [24, 25, 30, 50, 60, 120].includes(+s) ? +s : 60;
 };
-const sourceFps = (j) => { const f = +(((j || {}).media || {}).source || {}).fps; return f > 0 ? Math.round(f) : 0; };
+const sourceFps = (j) => {
+  const bg = j?.options?.background;
+  const f = +(bg?.type === "video" && bg.source_fps || j?.media?.source?.fps);
+  return f > 0 ? Math.round(f) : 0;
+};
 const fmtT = (t, cs = true) => {
   if (t === null || t === undefined || isNaN(t)) return "—";
   const m = Math.floor(t / 60), s = t - m * 60;
@@ -711,7 +715,11 @@ function renderOutput() {
   if (!["video", "mv", "montage", "oped", "subs"].includes(cur)) extra.append(el("span", { class: "muted small" }, `当前背景：${o.background.type === "image" ? "图片" : "纯色"}（由 Agent 设置）`));
   $("#out-kind-mv").hidden = !(cur === "mv" || cur === "montage");
   $("#out-kind-mv-label").textContent = cur === "montage" ? "混剪（无字幕版）" : "可视化（无字幕版）";
-  $("#out-res").value = o.resolution;
+  const resolutions = $("#out-res");
+  if (/^\d+x\d+$/.test(o.resolution) && !Array.from(resolutions.options).some(opt => opt.value === o.resolution)) {
+    resolutions.add(new Option(o.resolution.replace("x", " × "), o.resolution));
+  }
+  resolutions.value = o.resolution;
   const tplSize = (((j.previews.catalog || {}).templates || []).find((t) => t.id === o.template) || {}).size || 96;
   const fsInp = $("#out-font-size");
   if (document.activeElement !== fsInp) fsInp.value = (o.overrides || {}).font_size_px === undefined ? "" : (o.overrides || {}).font_size_px;

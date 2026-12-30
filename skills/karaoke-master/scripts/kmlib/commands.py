@@ -217,8 +217,20 @@ def _ingest_media(store: JobStore, src: Path) -> None:
             except OSError:
                 shutil.copy2(src, orig)
         m["timing_audio"] = store.rel(orig)
-    store.update(lambda st: st["media"].update(m))
+
+    def register_source(st):
+        st["media"].update(m)
+        _video_defaults(st.setdefault("options", {}), info)
+
+    store.update(register_source)
     store.log(f"素材：{src.name}，时长 {info['duration']:.1f} 秒" + ("，含视频" if info.get("has_video") else "，纯音频"))
+
+
+def _video_defaults(opts: dict, info: dict) -> None:
+    """Keep explicit choices. An unedited video supplies both output defaults."""
+    if info.get("has_video") and info.get("width") and info.get("height"):
+        opts.setdefault("resolution", f"{info['width']}x{info['height']}")
+        opts.setdefault("fps", "source")
 
 
 # ======================================================================== set
@@ -1708,22 +1720,34 @@ def cmd_mv(args) -> int:
 def set_background(store: JobStore, background: dict) -> dict:
     """Stage-1 background choice (also writable later with ``style``): source /
     video / mv / montage / subs / oped. Prepares the design stills the page shows."""
-    from . import mv
+    from . import media, mv
 
     bg = {k: v for k, v in (background or {}).items() if v is not None}
     kind = bg.get("type")
+    external = None
     if kind == "video":
         p = Path(str(bg.get("path") or "").strip().strip('"'))
         if not p.is_file():
             raise SystemExit(f"找不到视频文件：{p}")
         bg["path"] = str(p)
+        external = media.probe(p)
+        if not external.get("has_video"):
+            raise SystemExit(f"背景文件没有视频轨：{p}")
+        bg["source_fps"] = external.get("fps")
     if kind == "oped":
         op = (store.load().get("media") or {}).get("oped") or {}
         video = op.get("video")
         p = (store.abs(video) if video and not Path(video).is_absolute() else Path(video)) if video else None
         if p is None or not p.is_file():
             raise SystemExit("尚未生成 OPED 拼接背景，请先运行 KM oped <job> --render")
-    store.update(lambda s: s.setdefault("options", {}).update(background=bg))
+
+    def select_background(s):
+        opts = s.setdefault("options", {})
+        opts["background"] = bg
+        if external:
+            _video_defaults(opts, external)
+
+    store.update(select_background)
     from .render import BACKGROUND_TYPES
 
     store.log(f"背景改为：{BACKGROUND_TYPES.get(kind, kind)}")

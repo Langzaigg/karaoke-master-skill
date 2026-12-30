@@ -82,6 +82,9 @@ def normalize_fps(value: object) -> int:
 
 def source_fps(st: dict) -> int:
     """Frame rate of the job's source video (0 for audio-only / unknown)."""
+    bg = (st.get("options") or {}).get("background") or {}
+    if bg.get("type") == "video" and bg.get("source_fps"):
+        return normalize_fps(bg["source_fps"])
     src = (st.get("media") or {}).get("source") or {}
     return normalize_fps(src.get("fps"))
 

@@ -1,4 +1,4 @@
-"""A clean video frame or supplied artwork with a single short cover title."""
+"""A clean frame with the song title and an optional localized title."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def _source(store, st, bg, cfg):
     return (QImage(str(store.abs(raw))) if raw else QImage()), None
 
 
-def _title(painter, text, align):
+def _title(painter, text, align, subtitle=""):
     from PyQt6.QtCore import QPointF
     from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainterPath, QPen
     from .styles import resolve_font
@@ -86,18 +86,43 @@ def _title(painter, text, align):
     w, h = bounds.width() * scale, bounds.height() * scale
     inset = CROP_LEFT + TITLE_MARGIN
     left = {"left": inset, "center": (WIDTH - w) / 2, "right": WIDTH - inset - w}[align]
-    shade = QLinearGradient(0, 970 - h - 180, 0, 1080)
+    bottom = 858 if subtitle else 974
+    shade = QLinearGradient(0, bottom - h - 184, 0, 1080)
     shade.setColorAt(0, QColor(16, 18, 52, 0))
     shade.setColorAt(0.60, QColor(24, 24, 58, 138))
     shade.setColorAt(1, QColor(13, 15, 45, 201))
     painter.fillRect(0, 0, 1920, 1080, shade)
     painter.save()
-    painter.translate(left - bounds.left() * scale, 974 - bounds.bottom() * scale)
+    painter.translate(left - bounds.left() * scale, bottom - bounds.bottom() * scale)
     painter.scale(scale, scale)
     painter.fillPath(letters.translated(0, 7), QColor(22, 16, 54, 100))
     painter.fillPath(letters, QColor("#FFFDF6"))
     painter.restore()
-    if align == "center" and w + 2 * 203 <= safe_width:
+    if subtitle:
+        secondary = QFont(resolve_font(["Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "Noto Sans SC"]))
+        secondary.setWeight(QFont.Weight.Bold)
+        secondary.setPixelSize(98)
+        secondary.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 9)
+        path = QPainterPath()
+        path.addText(QPointF(0, 0), secondary, subtitle)
+        rect = path.boundingRect()
+        if rect.isEmpty():
+            return
+        k = min(1, 89 / rect.height(), safe_width / rect.width())
+        width = rect.width() * k
+        x = {"left": inset, "center": (WIDTH - width) / 2, "right": WIDTH - inset - width}[align]
+        painter.save()
+        painter.translate(x - rect.left() * k, 987 - rect.bottom() * k)
+        painter.scale(k, k)
+        painter.fillPath(path.translated(0, 4), QColor(22, 16, 54, 125))
+        painter.fillPath(path, QColor("#FFE4ED"))
+        painter.restore()
+        if align == "center" and width + 320 <= safe_width:
+            painter.setPen(QPen(QColor(255, 228, 237, 180), 3))
+            for side in (-1, 1):
+                painter.drawLine(round(960 + side * (width / 2 + 42)), 943,
+                                 round(960 + side * (width / 2 + 150)), 943)
+    elif align == "center" and w + 2 * 203 <= safe_width:
         # Small four-point glints leave space for faces above the title.
         for side in (-1, 1):
             painter.save()
@@ -144,7 +169,8 @@ def save_cover(store, st, bg, target: Path):
             painter.drawImage(QRectF(x, y, w, h), image)
         text = cfg.get("title", st.get("song", {}).get("title") or st["id"])
         if text:
-            _title(painter, " ".join(text.split()), cfg.get("align", "center"))
+            _title(painter, " ".join(text.split()), cfg.get("align", "center"),
+                   " ".join((cfg.get("subtitle") or "").split()))
     finally:
         painter.end()
     _save_image(canvas, target)

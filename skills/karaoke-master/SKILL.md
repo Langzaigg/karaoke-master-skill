@@ -265,7 +265,8 @@ Run these in this order; start the slow one first.
      like any scene (any visualiser, any position / size / shape: a bottom band, a ring around a
      face, scattered patches); `KM mv <job> --overlay @spec.json` writes `render/overlay_spec.json`,
      `--overlay` alone prints the current one, and the default is just a bottom band to start from.
-   - Frame rate **24 / 25 / 30 / 50 / 60 / 120 fps** (`options.fps`), or `"source"` to follow the material's own frame rate; resolution, export kinds.
+   - 用户提供完整原视频时，先探测视频流，原唱和伴奏分别输出单音轨文件，都沿用原片的分辨率和帧率。原片配独立音频也适用。用原片合成字幕，不从预览放大。设置 `options.resolution` 为实际宽高、`options.fps` 为 `"source"`，复用旧工程时重新核对。引擎会取整分数帧率，遇到分数帧率或可变帧率时按原片时间戳合成并核对成品。用户指定的规格优先。
+   - 仅自行剪辑的画面按素材选择固定档位，可选 **24 / 25 / 30 / 50 / 60 / 120 fps** 和合适的输出分辨率。
    Set it with `KM style <job> @patch.json` → `{"background": {...}}` (validates a video path and
    prepares the design stills) or let the user click in the page (`set_background` action).
 7. **字幕选型与预览**。优先挑与歌曲气质、画面明暗和语言相配的字体模板及动态特效，尽量避开
@@ -725,6 +726,7 @@ loop and handle `prompt`s:
 - **封面**。正式视频导出自动附一张 1920×1080 的 `(封面).jpg`。优先从正片选无 KTV 字幕的清晰近景，
   多人曲尽量让演唱者同框、脸够大且无遮挡。只放歌名或极少的必要文字，避开人脸和手部动作。
   标题和人脸留在中央 4:3 安全区，需要独立推荐位封面时设置 `cover.export_4_3` 为 `true`。
+  需要双语标题时将原名放在 `cover.title`，译名写入 `cover.subtitle`，两行都要在缩略图中清晰可见。
   自动取帧只按清晰度和构图粗选，须亲自看缩略图。可指定时间、裁切或使用自备封面图。
   `KM export <job> --kinds cover` 单独重出，详见[封面选帧](references/recipes.md#封面选帧)。
 - On the page the export card is the same thing: **tick the kinds → 「⬇ 一键导出」** (the ticked set
@@ -758,7 +760,7 @@ Style fields and edit-op schemas: [references/recipes.md](references/recipes.md)
 Outputs land in the output folder (`--out` / `options.output_dir` / the page's 「导出到」) or
 `<job>/export/`: `<title> - <artist>.sug` (open in Lin-K Lyrics / SUG for manual
 fine timing), `.yurika` (Lin-K Lyrics step-5 subtitle project; media paths are absolute), `.lrc`
-(word-level), `.mp4` (1080p60 H.264 by default, title card at the start; hardware encoder from the
+(word-level), `.mp4` (match the supplied video, or use the selected edit preset, hardware encoder from the
 `encoder` setting, falls back to libx264).
 
 **on vocal / off vocal** (export kind `onoff`, on by default): the same video stream with the
