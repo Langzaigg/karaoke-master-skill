@@ -93,10 +93,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--artist")
     p.add_argument("--dir", "--jobs-dir", dest="dir", help="工程存放目录（缺省：安装目录下的 projects）")
     p.add_argument("--out", help="成品输出目录（缺省：工程内 export）")
+    p.add_argument("--mode", choices=("silent", "workbench"), default="silent",
+                   help="默认静默制作并交付验收页，workbench 为分阶段工作台")
     p.add_argument("--like", metavar="PROJECT",
                    help="沿用同一素材的另一个工程的歌曲信息、歌词、分析与时间轴（同一首歌换一种背景再做一版）")
 
-    p = sub.add_parser("serve", help="启动本工程的网页（同一工程只会有一个网页服务）")
+    p = sub.add_parser("review", help="用已导出的成片生成验收页，不重渲染字幕")
+    p.add_argument("job")
+    p.add_argument("--points", help="验收点 JSON（@文件，时间单位秒或 1 起始行号）")
+    p.add_argument("--preview-on", help="从当前成片生成的整首原唱网页预览")
+    p.add_argument("--preview-off", help="与原唱配套的伴奏网页预览")
+    p.add_argument("--serve", action="store_true", help="返回本机验收网址，点击微调后进入原工作台")
+
+    p = sub.add_parser("serve", help="打开原分阶段工作台，已完成工程可直接微调")
     p.add_argument("job")
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--no-browser", action="store_true")
@@ -121,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("set", help="写入任务字段（JSON 合并）")
     p.add_argument("job")
+    p.add_argument("--mode", choices=("silent", "workbench"))
     p.add_argument("--song", help="JSON：title/artist/work/lyricist/composer/arranger/notes/sources/singers")
     p.add_argument("--segment", help="start,end（秒）")
     p.add_argument("--options", help="JSON：合并进 options")
@@ -334,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job")
     p.add_argument("--catalog", action="store_true")
     p.add_argument("--patch", help="从 @JSON 文件设置参数")
-    for field in ("band", "material", "filter", "backend", "layout", "save-layout", "tpl", "kra",
+    for field in ("band", "material", "filter", "entry", "exit", "backend", "layout", "save-layout", "tpl", "kra",
                   "feather","blend","decoration","shadow-blur","material-speed","material-scale",
                   "kra-mode", "group", "scanline", "scanline-image", "effect", "bpm", "bpm-scale", "lamp-count"):
         p.add_argument("--" + field)
@@ -368,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--overwrite", action="store_true", help="已存在同名输出时重新解密")
 
     p = sub.add_parser("export", help="导出工程 / 成品")
+    p.add_argument("--defer-review", action="store_true", help="由批量发布或定制流程另行生成验收页")
     p.add_argument("--separation", choices=("auto", "speed", "quality"), help="自动伴奏档位，优先使用用户提供的伴奏")
     p.add_argument("job")
     p.add_argument("--kinds", default="sug,yurika,mp4,onoff", help="sug,yurika,lrc,mp4,onoff,mv,hires,alpha,cover（正式视频附封面）")

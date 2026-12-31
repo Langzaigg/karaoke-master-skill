@@ -1778,6 +1778,7 @@ function syncFineBar() {
   $("#tl-pause").classList.toggle("on", !!(cur && l.chars[cur[0]].se));
 }
 
+let reviewSeek = Number(new URLSearchParams(location.search).get("reviewAt"));
 function renderStage3() {
   showStudio($("#studio-stage3"), S.job);
   const clip = (S.job.exports || []).find(e => e.kind === "preview" && e.state === "done");
@@ -1804,6 +1805,10 @@ function renderStage3() {
   const poster = bk === "oped" && (m.oped || {}).still ? m.oped.still
     : dk && (m.design_still || {})[dk] ? (m.design_still || {})[dk] : m.thumb;
   if (vid.dataset.src !== src) { vid.dataset.src = src; vid.src = fileUrl(src); vid.poster = poster && bk !== "subs" ? fileUrl(poster) : ""; }
+  if (reviewSeek > 0 && Number.isFinite(reviewSeek) && src && !m.player_stale) {
+    vid.currentTime = Math.max(0, reviewSeek - 2);
+    reviewSeek = 0;
+  }
   const srcBadge = $("#s3-src-badge");
   if (srcBadge) {
     srcBadge.hidden = !m.player_note;

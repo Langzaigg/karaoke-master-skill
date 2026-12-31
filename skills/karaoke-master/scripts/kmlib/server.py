@@ -501,6 +501,12 @@ class Handler(BaseHTTPRequestHandler):
         route = urllib.parse.unquote(parsed.path)
         if route in ("/", "/index.html"):
             self._serve_file(WEB_DIR / "index.html")
+        elif route in ("/review/", "/review/on", "/review/off", "/review/cover"):
+            from .review import served_file
+            target = served_file(self.store, route.split("/")[-1])
+            if not target:
+                return self._send_error(404, "尚无验收文件，或成片已经更新")
+            self._serve_file(target)
         elif route.startswith("/static/"):
             target = (WEB_DIR / route[len("/static/"):]).resolve()
             if WEB_DIR.resolve() not in target.parents:
@@ -516,9 +522,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_error(404, "片段文件不存在")
             self._serve_file(path)
         elif route == "/api/studio":
-            from . import studio, styles
+            from . import studio
             try:
-                self._send_json({**studio.catalog(), "effects": {e["id"]: e["name"] for e in styles.EFFECTS}})
+                self._send_json(studio.catalog())
             except Exception as exc:
                 self._send_error(503, str(exc))
         elif route == "/api/job":

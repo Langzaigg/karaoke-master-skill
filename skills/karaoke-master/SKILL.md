@@ -3,8 +3,8 @@ name: karaoke-master
 description: >-
   Make NicoKara-style Japanese and English karaoke videos and timing projects from a song title,
   audio, or an MV / MAD. Use for 卡拉OK字幕、打轴、逐字走色、歌词时间轴、伴奏版 and game or anime
-  KTV montages. The local three-stage workflow finds lyrics and furigana, assigns singer colors,
-  separates vocals, aligns and cross-checks lyrics, then previews and edits timing in the browser.
+  KTV montages. The default quiet workflow delivers a finished review page. An optional staged workbench
+  supports hands-on edits to timing, lyrics, furigana, singer colors and styles.
   Use the source video, an aligned MV, a beat-synced montage with optional visualisation, or an
   OP/ED splice. Export SUG, Yurika, LRC, on/off vocal MP4, transparent subtitle MOV and lossless
   Hi-Res MKV. Built on Lin-K Lyrics and StrangeUtaGame.
@@ -12,16 +12,28 @@ description: >-
 
 # Karaoke Master
 
-You (the agent) drive every step with `scripts/km.py`; the user watches and decides in a local
-web page served by `km.py serve`. The page and you talk only through the job directory:
-`job.json` (state you write) and `inbox.jsonl` (actions the user posts, read with `km.py wait`).
+## 工作模式
 
-```
-user ─▶ web page ──POST──▶ inbox.jsonl ──km.py wait──▶ you ──km.py <cmd>──▶ job.json ──SSE──▶ web page
-```
+用 `scripts/km.py` 驱动同一份工程的素材、打轴、审阅和导出。**新歌默认静默制作，完成后给验收页。** 用户明确说「打开工作台」「分阶段确认」才从第一阶段走交互流程。两种模式都要做人工复核，不能跳过 QA。
 
-Deterministic page actions (timing edits, style previews, engine frames, exports, applying the stage-1
-form) are executed by the server itself; `km.py wait` only wakes you for things that need judgement.
+- **静默制作（默认）**。执行 `KM new SRC`。先检查已有输入和工程约定，沿用用户的素材、规格与分唱决定。自动执行阶段一的素材分析、歌词校对、分工和样式，接着打轴、复核、导出。阶段内不弹窗、不进 `wait`、不设 `--await-user`，不主动询问可选音源、模板和背景偏好。缺必要素材或确实需要授权时才询问。记录有依据的判断，未解决的细节集中放在验收页。
+- **分阶段工作台**。执行 `KM new SRC --mode workbench`，再运行 `KM serve JOB --daemon` 并给用户网址。保持原来的确认、进度和编辑流程。页面操作经过 `inbox.jsonl`，在交互期间用 `KM wait` 处理需要判断的请求。
+- **验收后微调**。沿用原工程。用户只要改几处时，直接按反馈修改并更新成片和验收页。需要自己微调时，给工作台入口。已有时间轴的工程从阶段三打开，保留已有标注、分唱和导出目录。可用 `KM set JOB --mode workbench --stage 3`，再 `KM serve JOB --daemon`。切回静默制作用 `KM set JOB --mode silent`。不要删除时间轴或重建新歌。旧工程未记模式时保留工作台行为。
+
+### 成片验收
+
+1. 把复核点写到工程的 `drafts/review_points.json`。每项给原片秒数 `time` 或从 1 开始的打轴行号 `line`，用中文写明要听什么、当前怎么处理。优先列分唱交接、独立应答、读音分歧、异常长音、画面避让。已确认的决定随工程保留；重复报错合并，已核实的识别误报不用再请用户判断。
+2. 在 `silent` 模式执行整曲 `KM export JOB` 会生成 `review/index.html`。未写清单时，从现有 QA 提示提取复听点。无疑点时可以只给成片。单出封面、工程、短片均跳过此步骤。定制导出可用 `--defer-review`，完成后单独执行 `KM review JOB --points @文件 --serve`。
+3. 用 `KM review JOB --serve` 返回本机验收网址。只发验收入口和成品路径，无需等用户逐项确认。验收页直接播放已压字的成片，可用 `--preview-on PATH --preview-off PATH` 引用已有且对应本次成片的网页兼容文件。浏览器不支持成片编码时先处理兼容性。核对切换音轨、点击复听和封面。验收文件不重编码音视频。工作区自有发布规则按当地说明执行。
+4. 点击时间从前两秒复听。「通过」「需调整」和意见保存在当前浏览器，复制反馈后由用户发给 Agent。通过服务打开验收页，可点击「进入工作台微调」带入所选时间。静态文件不依赖常驻服务，单独打开时可向 Agent 要工作台。验收链接还在使用时保留服务；用户结束后再关闭。
+
+```json
+[
+  {"time":85.19,"label":"句尾应答","detail":"请核对小字出现的时机和角色配色。"},
+  {"line":51,"label":"整句合唱","status":"confirmed"},
+  {"time":258.44,"label":"末段接唱","status":"sample"}
+]
+```
 
 ## Hard rules
 
@@ -32,7 +44,7 @@ form) are executed by the server itself; `km.py wait` only wakes you for things 
 4. Line numbers: `lines`/`--include`/`--singer` use **1-based stage-1 lyric lines** (all candidate
    lines). `edit` ops use **0-based timing lines** (only included lines, as shown in stage 3).
    `realign --lines` and the stage-3 table use **1-based timing lines**.
-5. Keep the page informed: post a `say` message after every meaningful step, and set
+5. Workbench only: post a `say` message after every meaningful step, and set
    `--status` while long jobs run. Don't leave the user staring at a silent page.
 6. Do not edit `krok_helper/` (incl. the StrangeUtaGame code in `krok_helper/lyrics_timing`); the skill only calls it.
 
@@ -66,8 +78,8 @@ python <skill>/scripts/km.py setup [--target user|project|<dir>]
   `project` → `<cwd>/.karaoke-master` (ask the user which they prefer on first install).
   The home holds `venv/` (app runtime), `ai_venv/` (AI runtime), `models/`, `km_config.json`,
   and `engine/` when needed (below); KTV projects live elsewhere (next sections). ~3–5 GB, 5–20 min → run in the background.
-- **Engine.** Setup installs Lin-K Lyrics `v4.5.2.1` and its pinned StrangeUtaGame submodule
-  under `<home>/engine/v4.5.2.1`. To upgrade an existing installation, run `KM engine-update`.
+- **Engine.** Setup installs Lin-K Lyrics `v5.1.1` and its pinned StrangeUtaGame submodule
+  under `<home>/engine/v5.1.1`. To upgrade an existing installation, run `KM engine-update`.
   Windows setup extracts the matching Skia sidecar from the verified release into the install
   home. The existing PyQt6 and AI environments are reused. On Linux/macOS set
   `KROK_SUBTITLE_SKIA_RENDERER` to the matching platform binary for Skia. `KM_REPO` overrides
@@ -76,36 +88,13 @@ python <skill>/scripts/km.py setup [--target user|project|<dir>]
   hardware acceleration (next section) once per machine — optional.
 - From now on `KM` means the `km` value it printed: `"<home venv python>" "<skill>/scripts/km.py"`.
 
-### Hardware acceleration (try it, don't assume it)
+### Hardware acceleration · 可选加速路线
 
-`KM accel` prints the GPUs, the DirectML adapter order (Windows), ffmpeg's compiled-in hardware
-encoders and what the active AI runtime can actually use (torch devices, ONNX Runtime providers,
-CTranslate2 CUDA). Configure acceleration independently for each stage.
+1. 先用 `KM accel` 查看硬件和运行环境，保留已有且验证过的设置。需要加速时，由 Agent 根据操作系统、显卡、驱动和各组件的官方兼容说明选择路线。NVIDIA 可查 CUDA，AMD 可查 ROCm，其他设备按本机支持情况选择。
+2. 分离、识别、对齐、Skia 渲染和视频编码分别检查。单个组件支持某种后端，不代表整条流程都支持。缺少合适后端时保留该环节的 CPU 路径。
+3. 只用一个真实短片段串行验证，检查日志中的实际设备、输出和回退情况。避免压测、跑分与并行重负载。
 
-| stage | engine | knob (`KM accel --set key=value`) |
-|---|---|---|
-| forced alignment (biggest win) | PyTorch inside SUG's worker; any `torch.device` string is passed through | `align_device` (`cuda`, `xpu`, `mps`, `cuda:1` …) |
-| 速度档人声分离 | MDX-Net Inst HQ 4 via ONNX Runtime | `onnx` (`cpu` / `cuda` / `dml` / `auto`), `dml_device` |
-| 质量档人声分离 | Mel-Band RoFormer Deux via PyTorch | `deux_python`, `deux_device` (`cpu` / `xpu:0` / `cuda:0`) |
-| ASR | faster-whisper / CTranslate2 | `asr_device`, `asr_compute` |
-| MP4 encode | ffmpeg via the renderer | `encoder` (`nvenc`, `qsv`, `amf_qvbr`, `videotoolbox`, `auto`), `codec` (`h264` / `hevc`) |
-
-How to approach it: identify the vendor/generation from `KM accel`, look up (web search) which
-PyTorch build and ONNX Runtime execution provider support that GPU and this Python version, and
-install them into a **separate** venv under the install home (keep `ai_venv` as the working CPU
-fallback); then `KM accel --set ai_python=<new venv python>` and the device knobs, re-run
-`KM accel` to verify the device is visible, then check it on **one short real step** (e.g. `realign`
-of a few lines on a test job) and compare with the CPU time already in the job log. Never run stress
-tests, benchmarks or several GPU workloads at once — consumer machines (laptop iGPU + dGPU, other
-GPU apps running) can hang or crash; ask the user before any long GPU trial. Things to know: only one `onnxruntime*` flavour may be
-installed in a venv (faster-whisper pulls the CPU one; reinstall the GPU flavour afterwards); an
-encoder listed by ffmpeg may still fail on this machine (test a short encode); integrated GPUs are
-worth trying too (DirectML adapter choice via `dml_device`). Every GPU path already falls back to
-CPU on failure and logs it; `KM_DEVICE` / `KM_ONNX` / `KM_ENCODER` / `KM_AI_PYTHON` override one run.
-`align_jobs` (parallel alignment processes) is opt-in for machines with headroom. Tell the user
-what you enabled and how you verified it.
-
-### One project = one folder + one page (like ppt-master)
+### 工程目录与可选工作台
 
 Every KTV edit is its own **project**: a folder `projects/<name>_<YYYYMMDD>` (in the current working
 folder; `--dir` / `KM_PROJECTS` to put it elsewhere) holding the media copies, analysis, timing,
@@ -113,9 +102,9 @@ renders and state, plus its own page server. Below, `<job>` = the project folder
 
 ```bash
 KM new "<video|audio path or song title>" [--name N] [--title T --artist A] [--out <output folder>]
-KM serve <job> --daemon   # starts (or reuses) this project's page in the background, prints {"url": ...}
+KM serve <job> --daemon   # 工作台模式或用户主动要求微调时才启动
 ...                       # stages 1–3
-KM stop <job>             # at the very end: closes this project's page server
+KM stop <job>             # 用户已结束且不再需要本机页面时
 ```
 
 - `--out` sends finished files to a folder of the user's choice (e.g. `<media folder>/output`);
@@ -123,7 +112,7 @@ KM stop <job>             # at the very end: closes this project's page server
   `{"output_dir": "..."}` or the stage-3 「导出到」 field (both write the same option).
 - The page server's URL / port / pid are in `<job>/live_preview/lock.json`; `serve` never starts a
   second server for the same project. Tell the user the URL.
-- **Closing**: when everything is delivered, run `KM stop <job>` (the page shows that the project
+- **Closing**: when the user has finished using the page, run `KM stop <job>` (the page shows that the project
   has ended). The user can also click "完成并关闭" in the page: the server stops and `wait`
   returns a `page_closed` action — wrap up (final `say` is no longer visible; answer in the chat)
   and don't restart the page unless the user asks.
@@ -137,7 +126,7 @@ KM stop <job>             # at the very end: closes this project's page server
 
 Run these in this order; start the slow one first.
 
-0. **Hi-Res / lossless source (optional, decide first).** Ask whether the user has a lossless
+0. **Hi-Res / lossless source (optional, decide first).** Check for a provided lossless
    release of the song (FLAC / WAV, often Hi-Res). If yes, register it before anything else:
    `KM hires-source <job> --on "<原唱 file>" [--off "<伴奏 file>" …]`. It is waveform-aligned to the
    media timeline (prints the shift and confidence; a MAD with cuts → warning, then it is not
@@ -211,18 +200,16 @@ Run these in this order; start the slow one first.
    `✓/·  score  est-time  source(asr|lrc)  ref=reference line  note`. ASR anchors + the synced
    reference give a piecewise offset (handles MAD cuts); lines predicted outside vocal activity are
    dropped. Review it:
-   - "参考歌词中没有这一行" = usually parenthesised backing chants / spoken parts → keep excluded
-     unless clearly lead vocals; mention them to the user.
+   - 「参考歌词中没有这一行」时核对本场录音和可靠歌词，保留有独立唱词的应答。无法确认内容的采样和呼喊放入复听清单。
    - A run of consecutive missing lines in the middle = the MAD cut that part. Repeated chorus in
      the edit = `lines --dup N` then re-run `match --apply`.
    - Check the printed song region; fix with `KM set <job> --segment start,end` if needed.
-5. **Singers (歌割り)** — take them from a source, never from listening (harmonies and unison
-   parts cannot be told apart by ear or by the vocal stem). Sources in this order:
+5. **分唱（歌割り）**。用户确认的分工优先，核对录音版本。镜头焦点、单一音高或音量变化都不能确定演唱者。按以下顺序查资料。
    1. a subtitle / lyric file the user gives (ASS with per-singer styles, actors or colours; LRC/TXT
       with `名前：` / `【名前】` prefixes);
    2. a reliable 歌割り source: official booklet or karaoke data, fan パート分け pages that
       colour-code members (`F&M&K`-style markers = those members together), fansub ASS;
-   3. nothing found → keep the default singer and tell the user.
+   3. 缺少现场分工时，对照同场已确认独唱与分离后的人声，核对句中交接、末字合唱和重复段落。把听校判断和确证分开记录，证据不够时保留保守标记并列为待确认。原曲歌词可核对字句，不能直接推断现场分工。
    After timing, import it with **`KM singers <job> --from <file|URL> --map KEY=歌手 …`**: it reads
    the runs (ASS Name/Style/inline colour, LRC prefix, HTML colour, or a JSON list you write), aligns
    them to the timed characters and sets every character's singer (mid-line switches included). Run
@@ -232,10 +219,10 @@ Run these in this order; start the slow one first.
    **Fewer colours, fewer mistakes:** one colour per lead singer, and parts sung together become
    one 「和声」 singer drawn in **拼色** — `{"name":"和声","color":"<blend>","colors":["#lead1","#lead2"]}`
    in `song.singers` keeps the members' colours in each glyph (a singer named
-   「A＆B」 after existing singers gets their bands automatically). Members who only sing backing
-   chorus need no colour of their own; ask before showing more than ~4 colours. Backing lines that
-   overlap the lead (e.g. "(ha～)") or whose position the source does not give stay excluded —
-   mention them. Before timing, whole lines can be pre-assigned with `KM lines <job> --singer 1-4=<id>`.
+   「A＆B」 after existing singers gets their bands automatically).
+   同词合唱用拼色。独立唱词的应答用括号小字、角色色和独立时间点。只有实际重叠的声部可以同时走字。
+   普通主唱可提前显示待唱行，走色时间不交叠。详见[现场分唱复核](references/recipes.md#现场分唱复核)。
+   整行可先用 `KM lines <job> --singer 1-4=<id>` 分配，句中换人用 `edit set_singer` 的字符范围。
 6. **Background and output format** (page card "输出设置"; you set defaults, the user changes them).
    Three modes cover everything; everything else is an export detail:
    - **视频** — a video plays as-is: the material's own video (default for video jobs), or a chosen
@@ -278,10 +265,11 @@ Run these in this order; start the slow one first.
    A job whose background is a design makes that design first (below) so previews have a background.
    Then `KM previews <job>` (~10–30 s): template, effect (8-frame sprites) and per-singer cards
    rendered by the real subtitle engine on the user's own media with the song's first lines.
-8. Post a summary with `KM say` (song identified, lyric source, N lines located / excluded and
+   静默模式完成上述步骤后直接进入阶段二。以下确认和等待只用于工作台。
+8. **Workbench only.** Post a summary with `KM say` (song identified, lyric source, N lines located / excluded and
    why, region, anything uncertain, the background idea; mention the optional Hi-Res 混流 if a
    lossless release exists), then `KM set <job> --await-user --status "请确认制作方案"`.
-9. **Wait loop:** `KM wait <job> --timeout 540` (repeat until something arrives; it prints
+9. **Workbench only — wait loop:** `KM wait <job> --timeout 540` (repeat until something arrives; it prints
    `{"actions": [...]}`). Handle:
 
 | action `type` | meaning | what you do |
@@ -584,6 +572,7 @@ is busy enough) and adapt it to the song.
      character — say so before applying it to an axis that was already nudged letter by letter.
      Fine-grained repair of one word is still possible afterwards (`set_word_links` to split,
      `set_char` to move that word).
+   - 用户要求整首逐句精调时，`KM wavecheck` 覆盖所有唱句，并逐行确认起唱、换气和尾音。混合语种按实际演唱段选模型。见[逐句波形复核](references/alignment-review.md#逐句波形复核)。
 2. **Review with your own judgement** — `KM qa <job>` lists every line with flags. Fix, then re-run
    `qa`; stop after ~3 rounds and report what is left:
    - "人声能量很低，疑似错位" / "与语音识别位置相差" → `KM realign <job> --lines N[-M]` (auto
@@ -621,7 +610,7 @@ is busy enough) and adapt it to the song.
      with `has_verbatim`), `realign --lines N --english` uses their word starts and lengths
      (`--asr-first` to prefer the recognizer, `--fresh-asr` to recognize the windows again).
    - Line missing entirely / sung lyrics differ → back to stage 1 (`lines`, then `timing`).
-3. `KM say` a summary (lines timed, fixes made, lines the user should listen to), then
+3. 静默模式运行 `KM set <job> --stage 3`，检查成片规格、走字与封面，直接导出并交付验收页。工作台模式先用 `KM say` 说明修订和建议复听位置，再执行
    `KM set <job> --stage 3 --await-user --status "打轴完成，请审阅"`.
 
 ### 打完轴后的两种可选后处理（也可以不加）
@@ -648,7 +637,7 @@ after `qa` is clean, or to chase down what `qa` / the user flagged.
 
 ## Stage 3 — review, tweaks, export
 
-The page plays the media with a live karaoke overlay (engine sprites), a draggable timeline,
+The following page controls and wait loop apply only to workbench mode. The page plays the media with a live karaoke overlay (engine sprites), a draggable timeline,
 per-line 「调句子」 / 「精调」 buttons and "⇤ 播放头", a singer bar (歌割り by hand), 「平滑走字」, 「↶ 撤销」 /
 「↷ 重做」, an "引擎帧预览" button (real renderer frame) and an export card (tick what to output →
 「⬇ 一键导出」, plus a 「导出到」 folder picker). Those are handled by the server. You run the wait
@@ -716,7 +705,10 @@ loop and handle `prompt`s:
   导出前用 `KM frame` 对照待唱、走字中和下一句，检查独唱、换人及实际出现的合唱组合。
   抽查最长句、亮暗场和密集注音。粒子或光晕遮字时先收小尺寸、密度或半径，再换效果。
   复核页用引擎字图和走字时钟模拟擦色与星光，动态特效的最终效果看引擎帧或实渲短片。
-  English lyrics: `"ruby": false` and a Latin font in `overrides` — `font_family_latin`
+  纯英文歌可设 `"ruby": false`。英日混唱（包括英文主体、日文尾段）保留 `"ruby": true`，只清除英文词上自动生成的读音，保留单词走字时间点。
+  日文段的汉字按实际唱法标假名，同形词逐处核对。片假名按词组标注，源自英语的用英文原词（如「ゼロ」上标 `zero`），其他用罗马音。
+  用 `KM frame` 分别检查英文段、日文汉字和片假名的实际显示。英文或罗马音与假名并排时，按可见字形的垂直中心对齐。若小写字母偏低，单独调整 `ruby_font_family_latin` 和 `ruby_latin_font_size_px`，再用同一帧复核。
+  For Latin text, use a Latin font in `overrides` — `font_family_latin`
   (`Segoe UI`, `Georgia` …; the templates' Japanese fonts are wide for Latin), `space_width_percent`
   ≈ 28, `font_size_px` 86–88 so a 34-letter line fits; check the longest line with `KM frame`.
 - Export: `KM export <job> --kinds sug,yurika,mp4,onoff` (the default; add `lrc`, `alpha`, `mv`,
@@ -726,7 +718,7 @@ loop and handle `prompt`s:
 - **封面**。正式视频导出自动附一张 1920×1080 的 `(封面).jpg`。优先从正片选无 KTV 字幕的清晰近景，
   多人曲尽量让演唱者同框、脸够大且无遮挡。只放歌名或极少的必要文字，避开人脸和手部动作。
   标题和人脸留在中央 4:3 安全区，需要独立推荐位封面时设置 `cover.export_4_3` 为 `true`。
-  需要双语标题时将原名放在 `cover.title`，译名写入 `cover.subtitle`，两行都要在缩略图中清晰可见。
+  已有英文标题通常不加中文译名。使用报幕合成图时清空二次叠字，检查居中裁切不会截断脸或标题。需要双语标题时将原名放在 `cover.title`，译名写入 `cover.subtitle`，两行都要在缩略图中清晰可见。
   自动取帧只按清晰度和构图粗选，须亲自看缩略图。可指定时间、裁切或使用自备封面图。
   `KM export <job> --kinds cover` 单独重出，详见[封面选帧](references/recipes.md#封面选帧)。
 - On the page the export card is the same thing: **tick the kinds → 「⬇ 一键导出」** (the ticked set
@@ -753,7 +745,7 @@ loop and handle `prompt`s:
 Effects whose animation enlarges the sung characters (Utopia 柔光擦色 / 辉光 / 跳动放大) get extra
 furigana spacing automatically, so the popping glyph never runs into the reading above it.
 
-Always confirm what you changed with `say` (e.g. "已将第 12 行整体提前 0.2 秒"). Prompt patterns,
+In the workbench, confirm what you changed with `say` (e.g. "已将第 12 行整体提前 0.2 秒"). Prompt patterns,
 Style fields and edit-op schemas: [references/recipes.md](references/recipes.md).
 
 成品文件名以歌名开头，歌手在后。视频、封面、独立字幕和工程统一使用同一个主文件名，让列表截断时也能看清歌名。
@@ -793,12 +785,13 @@ with the skill venv and loads the exported project.
 |---|---|
 | `setup [--check] [--target user\|project\|DIR] [--reinstall-ai] [--engine-ref TAG] [--with-models]` | install wizard / status |
 | `accel [--set KEY=VALUE …] [--quick]` | probe GPUs / AI runtime, set acceleration knobs (`encoder`, `codec`, `align_device`, `onnx`, `asr_device` …) |
-| `new SRC [--name N] [--title --artist] [--dir D] [--out D] [--like PROJECT]` | create a project folder (probe, extract audio, peaks, browser proxy) |
+| `review JOB [--points @f] [--serve]` | 生成验收页，按需提供本机网址；沿用已完成的媒体 |
+| `new SRC [--mode silent/workbench] [--name N] [--title --artist] [--dir D] [--out D] [--like PROJECT]` | create a project folder (probe, extract audio, peaks, browser proxy) |
 | `serve JOB [--daemon] [--port --no-browser]` · `stop JOB` | the project's page server (stdlib HTTP + SSE) / close it |
 | `status JOB [--full]` / `qa JOB` | compact state / per-line QA table |
 | `wait JOB [--timeout S] [--peek]` | block until the user acts; prints actions JSON |
 | `say JOB TEXT` | agent message in the page |
-| `set JOB [--song @f] [--segment a,b] [--options @f] [--stage N] [--status T] [--await-user]` | write state |
+| `set JOB [--mode silent/workbench] [--song @f] [--segment a,b] [--options @f] [--stage N] [--status T] [--await-user]` | write state |
 | `analyze JOB [--separation auto\|speed\|quality] [--skip-asr] [--asr-model M]` | separation + ASR |
 | `lyrics-search JOB --query Q [--utaten-query Q]` · `lyrics-use JOB ID\|file [--ruby-from ID] [--split-long N]` | lyrics (a `.lrc` file → candidate `user-lrc`; `has_verbatim` = word-level) |
 | `lines JOB [--list] [--split N:pos] [--merge N] [--dup N] [--delete N] [--include R] [--exclude R] [--singer R=id] [--ruby N:a-b=かな] [--reannotate] [--fix-char N:pos=X] [--split-long N]` | stage-1 line ops; `--list` 显示内联注音 `{漢字||かんじ}`（打轴前逐行核对读音） |
@@ -821,9 +814,9 @@ with the skill venv and loads the exported project.
 
 ## 上游渲染、模板与字幕源
 
-- `KM studio JOB --catalog` 列出预设。阶段一「背景带、材质与字幕源」及阶段三「字幕样式与导唱」共用工程设置。
+- `KM studio JOB --catalog` 列出当前引擎的模板、特效、背景带、动画和滤镜。`KM studio JOB --effect guiding_star --band aurora` 试用引路星和极光薄纱。也可用 `--entry moonbeam --exit firefly_dance` 单独控制入退场。阶段一「背景带、材质与字幕源」及阶段三「字幕样式与导唱」共用工程设置。
 - `KM studio JOB --band staff_scroll --no-dynamic-notes --effect feather --romaji`。五线谱的动态和两端静态音符各有开关。其他行背景带为 `plain_round / diagonal / stars / bubbles`。特效还可选 `snow / snow_solid / heart / flame / lightning / ripple / noise`。
-- `KM studio JOB --backend skia --material iridescent --filter chromatic --feather 12 --blend screen`。其他 Skia 材质与滤镜见目录。流速和尺寸用 `--material-speed`、`--material-scale`。阴影发光叠加用 `--decoration both --shadow-blur 4`。分唱色优先，材质不能覆盖走字前后的角色色。核对当前时刻的引擎帧或实渲片段，后端、显卡与字体回退见工程日志。Qt 预设用 `--backend qt`，先清除依赖 Skia 的选项。
+- `KM studio JOB --backend skia --material iridescent --filter chromatic --feather 12 --blend screen`。其他 Skia 材质与滤镜见目录。流速和尺寸用 `--material-speed`、`--material-scale`。阴影发光叠加用 `--decoration both --shadow-blur 4`。分唱色优先，材质不能覆盖走字前后的角色色。核对当前时刻的引擎帧或实渲片段，后端、显卡与字体回退见工程日志。v5 保留 Qt 界面与合成，字幕统一由 Skia 渲染。`--backend raster` 使用 CPU，`--backend skia` 使用 GPU。旧工程的 `qt` 按 CPU 处理。
 - `KM studio JOB --countdown --bpm auto --bpm-scale 1 --lamp-count 4` 从歌曲估算 BPM，也可填数值。半速和倍速为 0.5、2。
 - `KM studio JOB --tpl FILE.tpl --layout builtin-2`。布局按工程保存，可 `--save-layout 名称` 后在另一工程 `--layout 名称`。选过的字体模板保存为样式快照。
 - `KM studio JOB --kra FILE.kra --kra-mode overlay --group split`。按源文件解析相对图片与注音。重叠声部按时间回退分轨，`--group single` 保留单轨。可在已有工程叠加 KRA，或选 `--kra-mode primary` 作为主渲染源。KRA 原文件及其引用资源须随工程保留。

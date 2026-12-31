@@ -9,9 +9,8 @@ Install home resolution (first match wins):
    directory or any parent (``km.py setup --target project``);
 4. the per-user default ``%LOCALAPPDATA%\\KaraokeMaster`` / ``~/.karaoke-master``.
 
-Engine (Lin-K Lyrics repo with the SUG submodule): ``KM_REPO``, else the
-checkout that contains this skill, else ``<home>/engine/karaoke-studio``
-(cloned by ``km.py setup``).
+Engine: explicit ``KM_REPO``, then the version pinned by ``upstream.py``
+in the install home. Older repository layouts are checked last.
 """
 
 from __future__ import annotations

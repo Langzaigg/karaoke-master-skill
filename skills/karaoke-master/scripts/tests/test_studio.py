@@ -55,15 +55,18 @@ class StudioTests(unittest.TestCase):
             state = self.store.load()
             self.assertTrue(state["options"]["studio"]["font_scheme"])
             style = render.build_style(state, 1080)
-            for band in studio.BANDS:
+            options = studio.catalog()
+            self.assertIn("aurora", options["bands"])
+            self.assertIn("guiding_star", options["scanlines"])
+            for band in options["bands"]:
                 self.assertEqual(studio.decorate(style, {"band": band}).line_band_image, "preset:" + band)
             for material in MATERIAL_KIND_LABELS:
                 self.assertEqual(
                     studio.decorate(style, {"material": material}).karaoke_colors.after.text.material_kind,
                     material,
                 )
-            for kind in studio.FILTERS:
-                self.assertEqual(studio.decorate(style, {"filter": kind}).post_filter_kind, kind)
+            for kind in options["filters"]:
+                self.assertEqual(studio.decorate(style, {"filter": kind}).post_filters[0].kind, kind)
             self.assertEqual(
                 studio.decorate(style, {"countdown": True, "bpm": 120}).signals_duration_ms, 2000
             )
@@ -95,6 +98,9 @@ class StudioTests(unittest.TestCase):
         video.touch()
         stamp = tracks.visual_stamp(self.store, self.state)
         self.state["exports"] = [{"kind": "mp4", "state": "done", "path": str(video), "visual_stamp": stamp}]
+        self.assertFalse(tracks.master_stale(self.store, self.state))
+        self.state["exports"][0]["visual_stamp"] = tracks.visual_stamp(
+            self.store, self.state, revision="d3945c6d5cdf6796e287b62f0c7c0e3a8bb6ed82")
         self.assertFalse(tracks.master_stale(self.store, self.state))
         self.state["options"]["cover"] = {"title": "Short", "time": 1.5}
         self.assertFalse(tracks.master_stale(self.store, self.state))
@@ -130,6 +136,19 @@ class StudioTests(unittest.TestCase):
         legacy = render.build_style(self.state, 1080)
         self.assertFalse(legacy.scanline_enabled)
         self.assertEqual(legacy.custom_style_schemes["A＆C"].karaoke_colors.after.text.mode, "split_vertical")
+
+    def test_v5_appearance_and_response(self):
+        self.state["song"]["singers"] = [{"name": "主唱", "id": "a"}, {"name": "应答", "id": "b"}]
+        self.state["options"] = {"template": "link_v5", "effect": "guiding_star",
+                                 "singer_styles": {"b": {"size_pct": 76, "role_effects": {"sing": "pudding_sing"}}}}
+        style = render.build_style(self.state, 1080)
+        self.assertEqual(style.scanline_shape, "guiding_star")
+        self.assertEqual(style.entry_anim, "star_drop")
+        self.assertEqual(style.exit_anim, "star_return")
+        response = style.custom_style_schemes["应答"]
+        self.assertEqual(response.font_size_px, round(style.font_size_px * .76))
+        self.assertEqual(response.role_effects.sing, "pudding_sing")
+        self.assertIsNone(style.custom_style_schemes["主唱"].role_effects)
 
     def test_song_title_precedes_long_artist_list(self):
         self.state["song"].update(title="曲名", artist="歌手甲・歌手乙" * 20)

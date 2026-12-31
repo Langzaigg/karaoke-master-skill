@@ -1,6 +1,6 @@
 """Built-in subtitle templates / effects mapped onto the subtitle_render ``Style``.
 
-The renderer ships no style presets, so the skill defines its own catalog.
+The catalog combines the upstream factory appearance with skill presets.
 Every template only touches appearance fields; layout stays the engine's
 N3-like two line default. Fonts are resolved against the installed font list
 with fallbacks, so templates work on machines without the first choice.
@@ -38,6 +38,16 @@ TEMPLATES: list[dict[str, Any]] = [
         "after": {"text": ["#8875B4", "#625893"], "stroke": "#FFFFFF", "stroke2": "#28243F", "shadow": "#18162C"},
         "stroke": 10, "stroke2": 4, "stroke2_on": True, "decoration": "shadow", "shadow_offset": 2,
         "singer_tints": True, "recommended": True,
+    },
+    {
+        "id": "link_v5",
+        "name": "Lin-K 蓝粉教科书体",
+        "desc": "上游 v5 默认外观，浅蓝渐变走成粉色，注音跟随字号",
+        "fonts": ["UD デジタル 教科書体 NK-B", "Noto Sans JP", "Yu Gothic", "Meiryo"],
+        "weight": 700, "size": 100, "spacing": 0, "singer_tints": True,
+        "before": {"text": ["#FFFFFF", "#A3BEFF"], "stroke": "#24398C", "stroke2": "#FFFFFF", "shadow": "#101830"},
+        "after": {"text": ["#FF7A99", "#F02E63"], "stroke": "#A81543", "stroke2": "#FFFFFF", "shadow": "#101830"},
+        "stroke": 12, "stroke2": 4, "stroke2_on": True, "decoration": "shadow", "shadow_offset": 4,
     },
     {
         "id": "tactic",
@@ -139,6 +149,20 @@ for effect_id, label in (("snow", "镂空雪花"), ("snow_solid", "实心雪花"
 EFFECTS.append({"id": "noise", "name": "噪点溶解", "desc": "颗粒与竖纹溶解入退场",
                 "fields": {"entry_anim": "noise", "exit_anim": "noise", "sing_fx": "none"}})
 
+EFFECTS.extend([
+    {"id": "guiding_star", "name": "引路星", "desc": "星光垂落入场，走字带星尾，星光回掠退场",
+     "fields": {"entry_anim": "star_drop", "exit_anim": "star_return", "karaoke_anim": "none",
+                "scanline_enabled": True, "scanline_shape": "guiding_star", "sing_fx": "none"}},
+    {"id": "pudding", "name": "布丁弹字", "desc": "字底固定，随演唱节奏轻轻回弹",
+     "fields": {"entry_anim": "fade", "exit_anim": "fade", "karaoke_anim": "pudding_sing",
+                "pudding_strength_pct": 65, "sing_fx": "none"}},
+])
+for effect_id, label in (("moonbeam", "月光显影"), ("firefly_dance", "流萤夜舞"),
+                         ("iridescent_dust", "幻彩星尘"), ("text_scramble", "乱码重组")):
+    EFFECTS.append({"id": effect_id, "name": label, "desc": f"{label}入退场，正文保持逐字扫色",
+                    "fields": {"entry_anim": effect_id, "exit_anim": effect_id,
+                               "karaoke_anim": "none", "sing_fx": "none"}})
+
 
 def template(tid: str | None, *, singer_tints: bool | None = None) -> dict:
     tpl = next((t for t in TEMPLATES if t["id"] == tid), TEMPLATES[0])
@@ -224,6 +248,9 @@ def shade(hex_color: str, light: float = 0.0, sat: float = 1.0) -> str:
 # ------------------------------------------------------------------ build
 def apply_template(style, tpl: dict):
     font = resolve_font(tpl["fonts"])
+    if tpl["id"] == "link_v5":
+        from krok_helper.subtitle_render.settings.factory_style import with_factory_appearance
+        return replace(with_factory_appearance(style), font_family=font, font_family_latin=font)
     fields = dict(
         font_family=font,
         font_family_latin=font,
@@ -256,7 +283,7 @@ def apply_template(style, tpl: dict):
 
 # karaoke animations that scale the glyphs (engine: Utopia intro 130 % / wipe 115 %, zoom pulse);
 # the furigana does not move with them, so give it room or the popping glyph runs into it
-POP_ANIMS = {"utopia", "zoom_pulse"}
+POP_ANIMS = {"utopia", "zoom_pulse", "pudding_sing"}
 POP_RUBY_GAP = 0.16  # x font size: clears the 130 % intro pop of a full-height glyph
 
 

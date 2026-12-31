@@ -77,6 +77,7 @@ def new_job_state(job_id: str, inputs: dict) -> dict:
     return {
         "schema": SCHEMA,
         "id": job_id,
+        "mode": "silent",
         "created_at": now_iso(),
         "updated_at": now_iso(),
         "stage": 1,

@@ -89,9 +89,9 @@ def cmd_versions(store: JobStore, *, video: str | None = None, on: str | None = 
     elif master != on_out:
         os.replace(master, on_out)  # no better 原唱: the master's own audio is the on vocal
     outputs.insert(0, on_out)
-    if not video and master != on_out and master.exists():
+    if not video and master != on_out:
         # the master is now redundant (same frames, on-vocal audio): keep exactly the two versions
-        master.unlink()
+        master.unlink(missing_ok=True)
         st_now = store.load()
         for e in st_now.get("exports", []):
             if e.get("kind") == "mp4" and e.get("state") == "done":

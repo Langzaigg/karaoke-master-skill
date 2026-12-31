@@ -1,4 +1,4 @@
-"""Subtitle rendering through the pinned Qt and Skia backends.
+"""Subtitle rendering with the pinned Skia sidecar and Qt compositing.
 
 * stage 1 previews: template / effect / singer galleries rendered by the real
   engine on a frame of the user's own material, using the song's first lines;
@@ -68,10 +68,21 @@ def build_style(st: dict, height: int, *, include_title: bool = True, first_line
     style = styles.apply_effect(style, eff)
     style = styles.apply_overrides(style, opts.get("overrides"))
     singers = st.get("song", {}).get("singers") or []
-    if len(singers) > 1:
+    if len(singers) > 1 or (singers and opts.get("singer_styles")):
         schemes = dict(style.custom_style_schemes)
+        by_name = {s["name"]: (opts.get("singer_styles") or {}).get(s.get("id"), {}) for s in singers}
         for name, c in styles.singer_colors(singers, opts.get("singer_styles")).items():
-            schemes[name] = styles.singer_scheme(tpl, c["color"], c["bands"])
+            scheme = styles.singer_scheme(tpl, c["color"], c["bands"])
+            custom = by_name[name]
+            if custom.get("role_effects"):
+                from krok_helper.subtitle_render.domain.role_effects import role_effects_from_dict
+                scheme = replace(scheme, role_effects=role_effects_from_dict(custom["role_effects"]))
+            if "size_pct" in custom:
+                scale = int(custom["size_pct"])
+                if not 40 <= scale <= 150:
+                    raise ValueError("角色字号比例应在 40–150 之间")
+                scheme = replace(scheme, font_size_px=round(style.font_size_px * scale / 100))
+            schemes[name] = scheme
         style = replace(style, custom_style_schemes=schemes)
     if include_title and opts.get("title", True) and (st.get("song") or {}).get("title"):
         seg = st.get("segment") or {}
@@ -122,6 +133,12 @@ def load_track(sug_path: Path, style, *, ruby: bool = True, advanced: dict | Non
     if not tracks:
         raise ValueError("工程尚无字幕源")
     for t in tracks:
+        # An untimed closing bracket can make SUG use the next lead onset
+        # as the end of a line whose backing vocal is still sounding.
+        for line in t.lines:
+            release = max((c.pause_release_ms or 0 for c in line.chars), default=0)
+            if release > (line.end_ms or 0):
+                line.end_ms = release
         if not ruby:
             t.rubies = []
         t.page_plan = build_page_plan(t, SubtitleLoadingSettings(), style)
@@ -365,8 +382,28 @@ def paint_background(img, bg: dict, t: float, cache_dir: Path | None = None):
 def backend_message(store, message):
     message = str(message)
     store.log(message)
-    if "Skia 字幕后端" in message or "回退到 Python" in message or "回退到 Painter" in message or "回退到 CPU Painter" in message or "回退到 Qt Painter" in message:
+    if "Skia 字幕后端" in message:
         store.update(lambda job: job.setdefault("render", {}).update(backend_status=message))
+
+
+def skia_frames(track, style, timestamps, w, h, duration, *, extras=(), gpu=False, backend_log=None):
+    """Native v5 subtitle layers. Copy each frame before releasing the shared buffer."""
+    from functools import partial
+    from PyQt6.QtGui import QImage
+    from krok_helper.subtitle_render.engine.export.native_export import iter_native_rgba_frames_at_times
+    from krok_helper.subtitle_render.native.skia_backend import SkiaRendererProcess, SkiaSelection
+
+    factory = partial(SkiaRendererProcess, selection=SkiaSelection.from_environment(gpu_enabled=gpu),
+                      on_backend_info=backend_log)
+    frames = iter_native_rgba_frames_at_times(
+        track, style, timestamps, width=w, height=h, fps=60, threads=1, chunk_frames=2,
+        duration_ms=round(duration * 1000) if duration else None, extra_tracks=list(extras),
+        process_factory=factory)
+    try:
+        for _, pixels in frames:
+            yield QImage(pixels, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+    finally:
+        frames.close()
 
 
 def render_frame(track, extras, style, t: float, w: int, h: int, bg: dict, *, duration: float | None = None,
@@ -374,38 +411,13 @@ def render_frame(track, extras, style, t: float, w: int, h: int, bg: dict, *, du
     qt_app()
     from PyQt6.QtGui import QColor, QImage, QPainter
 
-    from krok_helper.subtitle_render.engine.painter import paint_frame
-
     frame = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
     paint_background(frame, bg, t if bg_t is None else bg_t, cache_dir)
-    if dim:
-        p = QPainter(frame)
-        p.fillRect(0, 0, w, h, QColor(0, 0, 0, int(255 * dim)))
-        p.end()
-    if skia:
-        from functools import partial
-        from krok_helper.subtitle_render.engine.export.native_export import iter_native_rgba_frames_at_times
-        from krok_helper.subtitle_render.native.skia_backend import SkiaRendererProcess, resolve_skia_renderer_path
-        try:
-            frames = iter_native_rgba_frames_at_times(track, style, [round(t * 1000)], width=w, height=h, fps=60,
-                        duration_ms=round(duration * 1000) if duration else None, extra_tracks=list(extras),
-                        renderer_path=resolve_skia_renderer_path(), threads=1,
-                        process_factory=partial(SkiaRendererProcess, on_backend_info=backend_log))
-            try:
-                _, pixels = next(frames)
-                layer = QImage(pixels, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
-            finally:
-                frames.close()
-        except Exception as exc:
-            if backend_log:
-                backend_log(f"Skia 预览回退到 Qt Painter：{exc}")
-            skia = False
-    if not skia:
-        layer = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
-        layer.fill(0)
-        paint_frame(layer, track, int(round(t * 1000)), style, extras or None,
-                    duration_ms=int(duration * 1000) if duration else None)
+    layer, = skia_frames(track, style, [round(t * 1000)], w, h, duration, extras=extras,
+                         gpu=skia, backend_log=backend_log)
     p = QPainter(frame)
+    if dim:
+        p.fillRect(0, 0, w, h, QColor(0, 0, 0, int(255 * dim)))
     p.drawImage(0, 0, layer)
     p.end()
     return frame
@@ -621,8 +633,6 @@ def render_job_frame(store: JobStore, t: float, out: Path) -> Path:
                        cache_dir=store.path("previews", "cache", "x").parent,
                        skia=(st["options"].get("studio") or {}).get("backend") == "skia",
                        backend_log=lambda message: backend_message(store, message))
-    if (st["options"].get("studio") or {}).get("backend") != "skia":
-        store.update(lambda job: job.setdefault("render", {}).update(backend_status="Qt Painter"))
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(out))
     return out
@@ -868,17 +878,11 @@ def _render_workers() -> int:
 
 
 def _export_backend(store, st):
-    requested = (st["options"].get("studio") or {}).get("backend") == "skia"
-    if requested:
-        from krok_helper.subtitle_render.native.skia_process import resolve_skia_renderer_path
-        try:
-            resolve_skia_renderer_path()
-        except Exception as exc:
-            backend_message(store, f"Skia 导出回退到 Qt Painter：{exc}")
-            requested = False
-    else:
-        store.update(lambda job: job.setdefault("render", {}).update(backend_status="Qt Painter"))
-    return {"use_skia_backend":requested,"gpu_export_enabled":requested,"native_export_enabled":False}
+    from krok_helper.subtitle_render.native.skia_process import resolve_skia_renderer_path
+    resolve_skia_renderer_path()
+    gpu = (st["options"].get("studio") or {}).get("backend") == "skia"
+    store.update(lambda job: job.setdefault("render", {}).update(backend_status="Skia GPU" if gpu else "Skia CPU"))
+    return {"gpu_export_enabled": gpu}
 
 
 def _export_alpha(store, st, out: Path, track, extras, style, w, h, fps, *, clip: float | None = None, start: float = 0.0) -> Path:

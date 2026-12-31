@@ -141,7 +141,7 @@ def sug_stamp(store: JobStore) -> str:
         return ""
 
 
-def visual_stamp(store: JobStore, st: dict) -> str:
+def visual_stamp(store: JobStore, st: dict, *, revision: str | None = None) -> str:
     """Inputs to the composited master, including independently edited visual assets."""
     import hashlib
     import json
@@ -159,7 +159,7 @@ def visual_stamp(store: JobStore, st: dict) -> str:
                 stat = path.stat()
                 files[str(path)] = [stat.st_size, stat.st_mtime_ns]
     excluded = {"outputs", "output_dir", "hires", "cover", "separation"}
-    payload = [REVISION, sug_stamp(store), {k: v for k,v in opts.items() if k not in excluded},
+    payload = [revision or REVISION, sug_stamp(store), {k: v for k,v in opts.items() if k not in excluded},
                st.get("song"), st.get("segment"), st.get("media", {}).get("source"), background, files]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -169,7 +169,13 @@ def master_stale(store: JobStore, st: dict | None = None) -> bool:
     if not master_mp4(store, st):
         return True
     record = next((e for e in st.get("exports", []) if e.get("kind") == "mp4" and e.get("state") == "done"), {})
-    return record.get("visual_stamp") != visual_stamp(store, st)
+    saved = record.get("visual_stamp")
+    if saved == visual_stamp(store, st):
+        return False
+    # A renderer upgrade alone does not change any staged lyrics or media.
+    # Accept a previous release only if every other input matches its fingerprint.
+    prior = "d3945c6d5cdf6796e287b62f0c7c0e3a8bb6ed82"
+    return not saved or saved != visual_stamp(store, st, revision=prior)
 
 
 def default_sources(store: JobStore, st: dict) -> tuple[Path | None, list[Path]]:

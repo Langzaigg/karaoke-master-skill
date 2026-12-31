@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>成片验收 · Karaoke Master</title>
+<style>
+:root{color-scheme:dark;--text:#f5f4fa;--muted:#afb2c3;--edge:#323543;--key:#bcb4ff;--mint:#86dec3}
+*{box-sizing:border-box}body{margin:0;color:var(--text);background:#101117;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1480px;margin:auto;padding:0 clamp(16px,4vw,70px) 34px}
+header,.row,.tabs,.actions,.identity{display:flex;align-items:center;gap:12px}
+header,.row{justify-content:space-between}
+header{height:76px;border-bottom:1px solid var(--edge);margin-bottom:30px}
+.identity{font-weight:700;font-size:18px}.identity svg{color:var(--key)}
+.identity span{font-weight:400;font-size:14px;border-left:1px solid var(--edge);padding-left:15px}
+button,a{font:inherit;color:inherit;background:none;border:0;cursor:pointer;border-radius:9px;padding:7px 13px;text-decoration:none}
+button:hover,a:hover{background:#ffffff10}button:focus-visible,a:focus-visible{outline:2px solid var(--key)}
+button[aria-pressed=true]{background:#413d64;color:#f8f6ff}
+#edit{border:1px solid #686284;color:#ddd9ff}#copy{background:var(--key);color:#191731;font-weight:600}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,32%);gap:clamp(20px,3vw,44px);align-items:start}
+video{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#06060b;border-radius:14px;margin-bottom:19px}
+article{min-width:0;position:sticky;top:16px}h1,h2,p{margin:0}h1{font-size:clamp(22px,2vw,34px);line-height:1.35}h2{font-size:19px}
+p,small,.identity span{color:var(--muted)}p,small,time{font-size:14px}
+.tabs{padding:4px;gap:2px;background:#222430;border-radius:12px;flex-shrink:0}
+.tabs button{font-size:14px}#roles{display:flex;gap:16px;flex-wrap:wrap;margin:16px 0}
+#roles span:before{display:inline-block;content:"";width:10px;height:10px;border-radius:50%;background:var(--color);margin-right:7px;border:1px solid #ffffff66}
+aside>p{margin:6px 0 16px}#points{display:grid;gap:10px}
+section{border:1px solid var(--edge);border-radius:13px;padding:13px 15px;background:#1a1c25}
+section.active{border-color:#9788f3;background:#242238}
+.jump{display:flex;gap:10px;width:100%;align-items:center;text-align:left;font-weight:600;padding:5px 0;line-height:1.5}
+.jump time{color:var(--key);font-variant-numeric:tabular-nums;white-space:nowrap}
+.jump:hover{background:none;color:var(--key)}section p{font-size:13px;margin-top:3px;overflow-wrap:anywhere}
+section .row{margin-top:8px;gap:4px}section small{font-size:13px}section button{padding:4px 8px;font-size:13px}
+section small[data-status="待确认"]{color:#f9c884}section small[data-status="已确认"]{color:var(--mint)}section small[data-status="需调整"]{color:#ff99a2}
+.note{border:1px solid var(--edge);background:#101117;color:inherit;padding:9px;font:inherit;border-radius:6px;margin-top:8px;width:100%}
+#notice{min-height:1.7em;margin-top:8px}#fallback{color:#ffca90}#fallback a{color:var(--key);text-decoration:underline}
+#feedback{width:100%;height:10em}#count{font-variant-numeric:tabular-nums;color:#ffcd91}
+[hidden]{display:none!important}
+@media(max-width:900px){.grid{grid-template-columns:1fr}article{position:static}header{height:66px;margin-bottom:18px}.identity{font-size:15px}.identity span{display:none}button,a{padding:6px 9px}.actions{gap:6px}}
+@media(max-width:560px){header .identity{font-size:0;gap:0}article .row{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="identity"><svg width="31" height="28" viewBox="0 0 32 28" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 11v6 M9 6v16 M16 2v24 M23 8v12 M29 11v6"/></svg>Karaoke Master<span>成片验收</span></div>
+<div class="actions"><a id="edit" href="/" hidden>进入工作台微调 ↗</a><button id="copy">复制反馈</button></div>
+</header>
+<div class="grid">
+<article>
+<video controls playsinline preload="metadata" aria-label="成片试听"></video>
+<div class="row"><div><h1></h1><p id="artist"></p></div>
+<div class="tabs" role="group" aria-label="切换音轨"><button id="on">原唱</button><button id="off">伴奏</button></div></div>
+<div id="roles"></div>
+<p id="fallback" hidden>浏览器无法播放此格式。<a>打开视频文件</a></p>
+<p id="notice" role="status"></p><textarea id="feedback" aria-label="反馈内容" readonly hidden></textarea>
+</article>
+<aside><div class="row"><h2>重点复听</h2><span id="count"></span></div>
+<p id="hint"></p><div id="points"></div></aside>
+</div>
+</main>
+<script>
+const data=__REVIEW_DATA__;
+const $=s=>document.querySelector(s),video=$("video"), edit=$("#edit");
+const live=location.pathname==="/review/" && ["localhost","127.0.0.1"].includes(location.hostname);
+const url=k=>live?"/review/"+k+"?v="+data.version:data.media[k];
+const time=t=>[Math.floor(t/60),Math.floor(t%60)].map(n=>String(n).padStart(2,"0")).join(":");
+const el=(name,txt,parent)=>{const e=document.createElement(name);e.textContent=txt;parent.append(e);return e};
+document.title=data.title+" · 成片验收";
+$("h1").textContent=data.title;
+$("#artist").textContent=[data.artist,data.lines?data.lines+" 行歌词":""].filter(Boolean).join("　·　");
+for(const role of data.roles)el("span",role.name,$("#roles")).style.setProperty("--color",role.color);
+if(data.media.cover) video.poster=url("cover");
+let mode="",focusTime=null,serial=0;
+function updateEdit(){edit.href="/?reviewAt="+(focusTime??video.currentTime)+"#stage=3"}
+edit.hidden=!(live&&data.edit);
+edit.addEventListener("click",()=>{video.pause();updateEdit()});
+function play(){
+  const request=serial;
+  video.play().catch(e=>{
+    if(request===serial && e.name!=="AbortError")$("#notice").textContent="点击播放器继续试听。";
+  });
+}
+function select(next){
+  if(next===mode)return;
+  const pos=video.currentTime,resume=!video.paused,token=++serial;
+  mode=next;
+  for(const key of ["on","off"])$("#"+key).setAttribute("aria-pressed",key===mode);
+  $("#fallback").hidden=true;
+  video.src=url(mode);$("#fallback a").href=video.src;
+  video.onloadedmetadata=()=>{if(token===serial&&pos>0)video.currentTime=Math.min(pos,video.duration)};
+  if(pos>0)video.currentTime=pos;
+  if(resume)play();
+}
+video.onerror=()=>{$("#fallback").hidden=false};
+$("#off").hidden=!data.media.off;
+for(const key of ["on","off"])$("#"+key).onclick=()=>select(key);
+select("on");
+const storageKey="km-review-"+data.version;
+let marks={};
+try{marks=JSON.parse(localStorage.getItem(storageKey)||"{}")||{}}catch{}
+const rows=data.points;
+$("#hint").textContent=rows.length?"点击时间，从该处前两秒开始播放。":"没有待确认项，可以直接播放全曲。";
+function save(){
+  const count=rows.filter((p,i)=>(marks[i]?.status||p.status)==="待确认").length;
+  const edits=rows.filter((p,i)=>marks[i]?.status==="需调整").length;
+  $("#count").textContent=[count?count+" 处待确认":"",edits?edits+" 处需调整":""].filter(Boolean).join(" · ")||"已无待确认项";
+  try{localStorage.setItem(storageKey,JSON.stringify(marks))}catch{}
+}
+rows.forEach((p,i)=>{
+  const card=el("section","",$("#points"));
+  const jump=el("button","",card);jump.className="jump";
+  el("time","▶ "+time(p.time),jump);el("span",p.label,jump);
+  if(p.detail)el("p",p.detail,card);
+  jump.onclick=()=>{
+    document.querySelectorAll("section.active").forEach(c=>c.classList.remove("active"));
+    card.classList.add("active");focusTime=p.time;updateEdit();video.currentTime=Math.max(0,p.time-2);
+    if(video.getBoundingClientRect().top<0)video.scrollIntoView({block:"start"});play();
+  };
+  const row=el("div","",card);row.className="row";
+  const badge=el("small","",row),buttons=el("div","",row);
+  const yes=el("button","通过",buttons),no=el("button","需调整",buttons);
+  const note=el("input","",card);note.className="note";note.placeholder="写下想改的地方";note.setAttribute("aria-label",time(p.time)+" 修改意见");
+  note.value=marks[i]?.text||"";
+  const show=()=>{
+    const status=marks[i]?.status||p.status;
+    badge.dataset.status=status;badge.textContent=status;
+    note.hidden=status!=="需调整";
+    yes.setAttribute("aria-pressed",status==="已确认");no.setAttribute("aria-pressed",!note.hidden);
+  };
+  function mark(status){
+    if(marks[i]?.status===status)delete marks[i];else marks[i]={status,text:note.value};
+    show();save();if(!note.hidden)note.focus();
+  }
+  yes.onclick=()=>mark("已确认");no.onclick=()=>mark("需调整");
+  note.oninput=()=>{marks[i].text=note.value;save()};
+  show();
+});
+save();
+$("#copy").onclick=async()=>{
+  const lines=rows.flatMap((p,i)=>marks[i]?[time(p.time)+" "+p.label+"　"+marks[i].status+(marks[i].status==="需调整"?" "+marks[i].text:"")]:[]);
+  const text=[data.title,...(lines.length?lines:["复听位置 "+time(focusTime??video.currentTime)])].join("\n");
+  try{await navigator.clipboard.writeText(text);$("#notice").textContent="反馈已复制，可粘贴给 Agent。"}
+  catch{const box=$("#feedback");box.hidden=false;box.value=text;box.select();$("#notice").textContent="请复制下方反馈。"}
+};
+</script>
+</body></html>

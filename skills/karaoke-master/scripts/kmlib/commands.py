@@ -64,6 +64,8 @@ def status(job: str, full: bool = False) -> dict:
     lines = st.get("lyrics", {}).get("lines", [])
     summary = {
         "job_dir": str(store.dir),
+        "mode": st.get("mode", "workbench"),
+        "review": st.get("review"),
         "stage": st.get("stage"),
         "status": st.get("status"),
         "status_text": st.get("status_text"),
@@ -130,7 +132,9 @@ def cmd_new(args) -> int:
 
         store.update(lambda s: s["options"].update(NEW_PROJECT_STYLE, separation="auto"))
         store.set_status("素材已就绪，等待 Agent 分析", "working")
-    _p({"job_dir": str(job_dir), "project": job_dir.name, "type": inputs["type"]})
+    mode = getattr(args, "mode", "silent")
+    store.patch(mode=mode)
+    _p({"job_dir": str(job_dir), "project": job_dir.name, "type": inputs["type"], "mode": mode})
     return 0
 
 
@@ -153,6 +157,7 @@ def _adopt_project(store: JobStore, other_dir: Path) -> None:
             shutil.copytree(src, store.dir / sub, dirs_exist_ok=True)
     om = ost.get("media") or {}
     rels = [om.get(k) for k in ("vocals", "instrumental", "vocals_peaks", "timing_audio")]
+    rels.append(((ost.get("options") or {}).get("cover") or {}).get("image"))
     rels += [(om.get("hires") or {}).get("on")] + list((om.get("hires") or {}).get("offs") or [])
     for rel in rels:
         if isinstance(rel, str) and rel and not Path(rel).is_absolute() and (other.dir / rel).is_file():
@@ -238,6 +243,12 @@ def cmd_set(args) -> int:
     store = JobStore(args.job)
 
     def apply(st: dict) -> None:
+        if getattr(args, "mode", None):
+            st["mode"] = args.mode
+            if args.mode == "silent" and st.get("status") == "awaiting_user":
+                st["status"] = "working"
+                st["status_text"] = "继续制作"
+                st.setdefault("agent", {})["waiting_for"] = None
         if args.song:
             patch = _json_arg(args.song)
             singers = patch.pop("singers", None)
@@ -1663,6 +1674,20 @@ def cmd_frame(args) -> int:
     return 0
 
 
+def cmd_review(args) -> int:
+    from .review import build
+
+    store = JobStore(args.job)
+    result = build(store, points=_json_arg(args.points) if args.points else None,
+                   preview_on=args.preview_on, preview_off=args.preview_off)
+    if args.serve:
+        from . import server
+        info = server.serve_daemon(args.job, open_browser=False)
+        result["url"] = info["url"] + "review/"
+    _p(result)
+    return 0
+
+
 def cmd_export(args) -> int:
     from . import render
 
@@ -1671,7 +1696,14 @@ def cmd_export(args) -> int:
     if args.cast_delay is not None:  # persisted: on / off vocal and Hi-Res redone later use it too
         store.update(lambda s: s.setdefault("options", {}).update(cast_delay_ms=int(args.cast_delay)))
         store.log(f"投屏延迟设为 {int(args.cast_delay):+d} ms（画面比声音提前）")
-    return render.cmd_export(store, [k.strip() for k in args.kinds.split(",") if k.strip()], clip=args.clip, start=args.start, end=args.end)
+    kinds = [k.strip() for k in args.kinds.split(",") if k.strip()]
+    rc = render.cmd_export(store, kinds, clip=args.clip, start=args.start, end=args.end)
+    if (not rc and not args.clip and not args.start and args.end is None
+            and not getattr(args, "defer_review", False)
+            and store.load().get("mode") == "silent" and {"mp4", "onoff", "hires"}.intersection(kinds)):
+        from .review import build
+        _p(build(store, kinds=kinds))
+    return rc
 
 
 def cmd_mv(args) -> int:
@@ -2536,6 +2568,7 @@ def cmd_ui_action(args) -> int:
 
 DISPATCH = {
     "new": cmd_new,
+    "review": cmd_review,
     "set": cmd_set,
     "analyze": cmd_analyze,
     "lyrics-search": cmd_lyrics_search,

@@ -27,8 +27,10 @@ async function showStudio(host, job) {
       fields[key] = input;
     }
     const optional = (items) => ({"": "无", ...items});
-    field("backend", "字幕后端", {qt: "Qt Painter", skia: "Skia"}, saved.backend || "qt");
+    field("backend", "字幕后端", {raster: "Skia CPU", skia: "Skia GPU"}, saved.backend === "skia" ? "skia" : "raster");
     field("effect", "字幕特效", catalog.effects, opts.effect || "classic");
+    field("entry", "入场动画", {"":"跟随特效", ...catalog.entry}, saved.entry);
+    field("exit", "退场动画", {"":"跟随特效", ...catalog.exit}, saved.exit);
     field("band", "行背景带", optional(catalog.bands), saved.band);
     field("static_notes", "五线谱两端音符", null, saved.static_notes ?? true, "checkbox");
     field("dynamic_notes", "五线谱动态音符", null, saved.dynamic_notes ?? true, "checkbox");
@@ -40,7 +42,7 @@ async function showStudio(host, job) {
     field("blend", "扫字线混合", {normal:"正常",screen:"滤色",add:"相加"}, saved.blend || "normal");
     field("decoration", "文字装饰", {"":"跟随模板",shadow:"阴影",glow:"发光",both:"阴影和发光"}, saved.decoration);
     field("shadow_blur", "阴影柔化（px）", null, saved.shadow_blur ?? 0, "number");
-    field("scanline", "扫字线形态", optional({band:"高亮带",flame:"烈焰棒",bubble:"水泡",image:"自定义图片"}), saved.scanline);
+    field("scanline", "扫字线形态", optional(catalog.scanlines), saved.scanline);
     field("scanline_image", "扫字线图片路径", null, saved.scanline_image);
     field("romaji", "下层罗马音", null, saved.romaji, "checkbox");
     field("countdown", "BPM 导唱灯", null, saved.countdown, "checkbox");
@@ -66,7 +68,6 @@ async function showStudio(host, job) {
       const patch = Object.fromEntries(Object.entries(fields).map(([key, input]) =>
         [key, input.type === "checkbox" ? input.checked : input.value.trim()]));
       if (!patch.save_layout) delete patch.save_layout;
-      if (patch.material || patch.filter || Number(patch.feather) || Number(patch.shadow_blur) || patch.decoration === "both" || patch.blend !== "normal") patch.backend = "skia";
       try {
         await act("studio", patch);
         if (patch.save_layout) studioCatalog = null;

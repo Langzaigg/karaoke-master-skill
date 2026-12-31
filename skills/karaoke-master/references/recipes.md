@@ -120,15 +120,7 @@ del project.sentences[ib]
 | 质量 `quality` | [Mel-Band RoFormer Deux](https://huggingface.co/becruily/mel-band-roformer-deux)，约 435 MB | 人声和伴奏分别输出。44.1 kHz、双声道、每段 573300 采样、50% 重叠。使用模型直接输出的伴奏。 |
 | 速度 `speed` | [UVR-MDX-NET Inst HQ 4](https://huggingface.co/nomadkaraoke/public_uvr_models/blob/main/UVR-MDX-NET-Inst_HQ_4.onnx)，约 59 MB | ONNX，按 30 秒分段，适合低内存电脑或用户指定快速处理。 |
 
-自动选择按可用内存和配置估算。已配置 XPU 或 CUDA、解释器存在且系统可用内存至少 4 GiB 时优先用 Deux。
-CPU 至少 8 个逻辑处理器且可用内存至少 6 GiB 时也选 Deux。其余情况走 HQ 4。
-这些值是选档规则，实际内存需求随音频长度和推理后端变化。用户提供的伴奏优先。
-
-质量档默认复用 AI 运行环境。需要独立加速环境时，选择已安装兼容 PyTorch 和 NumPy 的解释器，
-按其实际可用设备设置 `KM accel --quick --set "deux_python=<Python 解释器路径>" --set "deux_device=<设备标识>"`。
-也可以用环境变量 `KM_DEUX_PYTHON` 和 `KM_DEUX_DEVICE` 临时指定。仅质量档读取这两项，
-频谱变换留在 CPU，网络由指定设备推理。设备加载失败会回退到同一模型的 CPU 推理。
-恢复原设置用 `KM accel --quick --set deux_python=default --set deux_device=default`。
+自动选档考虑可用内存、处理器和运行环境。优先用用户提供的伴奏。需要加速时按 [硬件加速路线](../SKILL.md#hardware-acceleration--可选加速路线) 核对兼容性，具体配置由 Agent 根据本机情况决定。
 质量档权重遵循作者的 [CC BY-NC 4.0 许可](https://huggingface.co/becruily/mel-band-roformer-deux)。音频在本地处理。
 
 换伴奏时可直接用 `KM export <job> --kinds onoff --separation quality`。只换档位不会使画面过期。
@@ -182,6 +174,23 @@ Effects (`effect`): `starlight` 星光扫字 · `classic` 淡入淡出 · `utopi
 用 `KM previews <job> --only singers` 核对每个组合，再用 `KM frame <job> <秒>` 对照亮暗场、独唱转合唱、同一行走字前后。
 用 `fx_particle_count` 和 `fx_particle_size_em` 调节星点，用 `scanline_width_px` 调节扫光宽度。若另交 ASS，检查 `\2c` 待唱白字、`\3c` 分唱描边和 `\1c` 已唱色。白边应随擦色推进，行首色点只作辅助。
 
+### 现场分唱复核
+
+1. 先查同场或同一录音的分唱稿，再核对官方歌词。原版独唱、现场对唱可能共用歌词。保留现场加唱、清唱、采样与实际发音，标出不确定的采样归属。
+2. 沿着分离人声逐句听，遇到应答时连同前后句一起听。用已确认的独唱片段作音色参照，必要时对照左右声道、原混音、重复段落和时频图。镜头、音量和单次音色匹配都不足以证明换人。不要把混响、同人叠录或音量起伏拆成分唱。
+3. 区分整句合唱、句内接唱和异词应答。接唱核对到字，检查句尾何处合唱。同一人跨句延音要与下句的主唱走字分开。独立应答保留主唱的释放点，括号内另设时间轴及应答者配色。检查最后一个演唱字的释放时间，避免无时间戳的右括号让整行提前消失。逐项解释 QA 报出的重叠。
+4. 用户确认的分工按时间段与文本记录。相似的下一段也要复听，不能直接套用。验收时只请用户判断仍不确定的部分，已确认项可作为对照。
+5. 报幕或原片文字占据下方时，两行字幕连同待唱预告一起置顶。选择短句间隙整组回到底部。检查切换前、切换时、切换后三帧，包含淡出尾帧。
+
+使用 `KM studio JOB --catalog` 查看本机引擎提供的选项。模板 `link_v5` 沿用上游蓝粉教科书体，效果可选 `guiding_star`、`pudding`、`moonbeam` 等。
+通过 `KM style JOB @style.json` 设置独立应答角色的相对字号与特效。下例的 `answer` 须替换成工程里给应答单独分配的角色 ID，避免连主唱一起缩小。主唱和应答可用同一个人的颜色。
+
+```json
+{"singer_tints":true,"singer_styles":{"answer":{"color":"#277F84","size_pct":76,"role_effects":{"sing":"pudding_sing","pudding_strength_pct":55}}}}
+```
+
+复核页用 Skia 生成待唱、唱完两套字图，浏览器按字轴和注音时钟擦色。动态背景带、叠加轨和粒子请用引擎帧与实渲片段检查。
+
 ### 封面选帧
 
 正式视频导出附带封面，原唱与伴奏共用一张。试看、区间导出和仅导出字幕工程时跳过。
@@ -190,11 +199,12 @@ Effects (`effect`): `starlight` 星光扫字 · `classic` 淡入淡出 · `utopi
 `KM export <job> --kinds cover`。单改封面不会使视频母版过期。
 
 ```json
-{"cover":{"time":30,"title":"歌名","align":"center","zoom":1.2,"x":0.5,"y":0.18,"export_4_3":true}}
+{"cover":{"time":30,"title":"歌名","align":"center","zoom":1.2,"x":0.5,"y":0.18,"export_4_3":false}}
 ```
 
 `time` 是项目画面秒数，省略时自动抽选。标题默认取歌名，可缩短，位置选 `left / center / right`。
 双语封面另设 `subtitle` 放译名。译名在原名下方单独排版，不需要译名时省略该字段。
+英文原名通常只保留一行。用原片双人近景与同曲报幕作两张参考图合成时，核对人脸、手势、字母大小写与连字符。将图片保存在工程内并写入 `{"cover":{"image":"drafts/cover_art.png","title":"","subtitle":"","export_4_3":false}}`，避免重复加标题。记录取帧位置和生成方式，复查缩略图、居中裁切与验收页的封面。
 `zoom` 从 1 开始，放大后用 0 到 1 的 `x`、`y` 调整裁切，0 靠左或靠上，1 靠右或靠下。
 有现成构图或另行生成的原图时，设 `cover.image` 为文件路径。已经配字的图设置 `title` 为空字符串。
 标题排在 16:9 画面的中央 4:3 安全区内。选帧时把人脸与关键动作也放在这个区域。

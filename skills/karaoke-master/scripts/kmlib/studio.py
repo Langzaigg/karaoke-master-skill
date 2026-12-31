@@ -10,14 +10,7 @@ from pathlib import Path
 from .jobstore import read_json, write_json
 from .paths import ensure_repo_on_path, km_home
 
-BANDS = {
-    "staff_scroll": "五线谱·卷轴",
-    "stars": "星火点阵",
-    "diagonal": "斜纹",
-    "bubbles": "水泡",
-    "plain_round": "纯色圆角条",
-}
-FILTERS = {"chromatic": "棱镜色散", "wave": "水波微震", "glitch": "CRT 故障", "bloom": "高光柔焦"}
+SCANLINES = {"band": "高亮带", "flame": "烈焰棒", "bubble": "水泡", "guiding_star": "引路星", "image": "自定义图片"}
 
 
 def layout_library():
@@ -34,12 +27,21 @@ def layout_library():
 
 def catalog():
     ensure_repo_on_path()
+    from . import styles
+    from krok_helper.subtitle_render.domain.band_presets import BAND_PRESETS
+    from krok_helper.subtitle_render.domain.effect_catalog import ENTRY_ANIMATION_OPTIONS, EXIT_ANIMATION_OPTIONS
+    from krok_helper.subtitle_render.domain.timing import POST_FILTER_LABELS
     from krok_helper.subtitle_render.domain.paint import MATERIAL_KIND_LABELS
 
     return {
-        "bands": BANDS,
+        "bands": {band.preset_id: band.label for band in BAND_PRESETS if band.path.is_file()},
+        "scanlines": SCANLINES,
+        "entry": {key: name for name, key in ENTRY_ANIMATION_OPTIONS},
+        "exit": {key: name for name, key in EXIT_ANIMATION_OPTIONS},
+        "effects": {e["id"]: e["name"] for e in styles.EFFECTS},
+        "templates": {t["id"]: t["name"] for t in styles.TEMPLATES},
         "materials": MATERIAL_KIND_LABELS,
-        "filters": FILTERS,
+        "filters": POST_FILTER_LABELS,
         "layouts": {key: value["name"] for key, value in layout_library().items()},
     }
 
@@ -61,19 +63,21 @@ def apply(store, patch):
     values = dict(old)
     choices = catalog()
     for key, allowed in (
-        ("band", BANDS),
+        ("band", choices["bands"]),
         ("material", choices["materials"]),
-        ("filter", FILTERS),
-        ("backend", ["qt", "skia"]),
+        ("filter", choices["filters"]),
+        ("backend", ["raster", "skia", "qt"]),
         ("blend", ["normal", "screen", "add"]),
         ("decoration", ["shadow", "glow", "both"]),
         ("kra_mode", ["overlay", "primary"]),
         ("group", ["single", "split"]),
-        ("scanline", ["band", "flame", "bubble", "image"]),
+        ("scanline", SCANLINES),
+        ("entry", choices["entry"]),
+        ("exit", choices["exit"]),
     ):
         if key in patch:
             value = patch[key]
-            if key != "backend" and value in ("none", "", None):
+            if key != "backend" and (value in ("", None) or (value == "none" and key not in ("entry", "exit"))):
                 values.pop(key, None)
             elif value in allowed:
                 values[key] = value
@@ -157,9 +161,7 @@ def apply(store, patch):
         or values.get("decoration") == "both"
         or values.get("blend", "normal") != "normal"
     ):
-        if patch.get("backend") == "qt":
-            raise ValueError("选择这些材质和滤镜时须使用 Skia")
-        values["backend"] = "skia"
+        values.setdefault("backend", "skia")
     if "save_layout" in patch:
         name = str(patch["save_layout"]).strip()
         if not name or name in choices["layouts"]:
@@ -229,14 +231,19 @@ def apply_layout_font(style, values):
 
 def decorate(style, values, *, preserve_roles=False):
     from krok_helper.subtitle_render.domain.band_presets import band_preset
-    from krok_helper.subtitle_render.domain.models import resolve_lit_bpm_timing
+    from krok_helper.subtitle_render.domain.models import PostFilterEntry, resolve_lit_bpm_timing
 
     changes = {}
+    for phase in ("entry", "exit"):
+        if phase in values:
+            changes[phase + "_anim"] = values[phase]
     band = band_preset(values.get("band", ""))
     if band:
         changes.update(
             line_band_enabled=True,
             line_band_image=band.image_spec,
+            line_band_include_ruby=band.include_ruby,
+            line_band_mid_mode=band.default_mid_mode or style.line_band_mid_mode,
             line_band_fill_mode=band.default_fill_mode,
             line_band_opacity_pct=band.default_opacity_pct,
             line_band_tint=band.default_tint,
@@ -273,7 +280,7 @@ def decorate(style, values, *, preserve_roles=False):
     if values.get("decoration"):
         changes.update(decoration_kind=values["decoration"], decoration_kind_before=values["decoration"])
     if values.get("filter"):
-        changes.update(post_filter_enabled=True, post_filter_kind=values["filter"])
+        changes.update(post_filter_enabled=True, post_filters=(PostFilterEntry(kind=values["filter"]),))
     if values.get("countdown"):
         changes.update(
             lit_enabled=True,

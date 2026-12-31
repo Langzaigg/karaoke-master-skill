@@ -134,7 +134,8 @@ def status(home: Path | None = None) -> dict:
     cfg = accel.load(home)
     from . import upstream
     repo = paths._find_repo_root()
-    modern = bool(repo and (repo / "krok_helper/subtitle_render/domain/band_presets.py").is_file())
+    modern = bool(repo and (repo / "krok_helper/subtitle_render/domain/role_effects.py").is_file()
+                  and (repo / "krok_helper/subtitle_render/settings/factory_style.py").is_file())
     sug_ok = bool(repo and (repo / "krok_helper" / "lyrics_timing" / "src" / "strange_uta_game").is_dir())
     app_ok, app_msg = _probe(_py(home / "venv"), APP_PROBE)
     ai_py = Path(accel.profile().get("ai_python") or _py(home / "ai_venv"))
